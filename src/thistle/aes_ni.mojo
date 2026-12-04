@@ -384,9 +384,9 @@ def arm_aes_xts_kernel(
         var keys = _arm_load_keys[11](round_keys1)
         var i = 0
         while i < num_blocks:
-            var x = (input_ptr + i * 16).unsafe_load[width=16, alignment=1](0) ^ tweak
+            var x = input_ptr.unsafe_offset(i * 16).unsafe_load[width=16, alignment=1](0) ^ tweak
             x = _arm_enc_block[10](x, keys) ^ tweak
-            (output_ptr + i * 16).unsafe_store[alignment=1](0, x)
+            output_ptr.unsafe_offset(i * 16).unsafe_store[alignment=1](0, x)
             tweak = bitcast[DType.uint8, 16](
                 _gf_mul2_xts_simd(bitcast[DType.uint64, 2](tweak))
             )
@@ -395,9 +395,9 @@ def arm_aes_xts_kernel(
         var keys = _arm_load_keys[13](round_keys1)
         var i = 0
         while i < num_blocks:
-            var x = (input_ptr + i * 16).unsafe_load[width=16, alignment=1](0) ^ tweak
+            var x = input_ptr.unsafe_offset(i * 16).unsafe_load[width=16, alignment=1](0) ^ tweak
             x = _arm_enc_block[12](x, keys) ^ tweak
-            (output_ptr + i * 16).unsafe_store[alignment=1](0, x)
+            output_ptr.unsafe_offset(i * 16).unsafe_store[alignment=1](0, x)
             tweak = bitcast[DType.uint8, 16](
                 _gf_mul2_xts_simd(bitcast[DType.uint64, 2](tweak))
             )
@@ -406,9 +406,9 @@ def arm_aes_xts_kernel(
         var keys = _arm_load_keys[15](round_keys1)
         var i = 0
         while i < num_blocks:
-            var x = (input_ptr + i * 16).unsafe_load[width=16, alignment=1](0) ^ tweak
+            var x = input_ptr.unsafe_offset(i * 16).unsafe_load[width=16, alignment=1](0) ^ tweak
             x = _arm_enc_block[14](x, keys) ^ tweak
-            (output_ptr + i * 16).unsafe_store[alignment=1](0, x)
+            output_ptr.unsafe_offset(i * 16).unsafe_store[alignment=1](0, x)
             tweak = bitcast[DType.uint8, 16](
                 _gf_mul2_xts_simd(bitcast[DType.uint64, 2](tweak))
             )

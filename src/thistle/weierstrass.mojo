@@ -1,4 +1,4 @@
-"""Shared P-256/P-384 arithmetic (SEC 2 v2.0, secs. 2.4.2 and 2.5.1) and deterministic nonces
+"""P-384 arithmetic (SEC 2 v2.0, sec. 2.5.1) and deterministic nonces
 (RFC 6979, sec. 3.2).
 """
 
@@ -200,210 +200,9 @@ struct JacobianPoint[N: Int](ImplicitlyCopyable):
 
 
 @always_inline
-def _p256_final_sub(
-    acc0: UInt64,
-    acc1: UInt64,
-    acc2: UInt64,
-    acc3: UInt64,
-    acc4: UInt64,
-    p: Limbs[4]
-) -> Limbs[4]:
-    var out = Limbs[4](acc0, acc1, acc2, acc3)
-    var d, borrow = sub_raw(out, p)
-    var take_d = (acc4 | (borrow ^ UInt64(1))) & UInt64(1)
-    return select(out, d, take_d)
-
-
-@always_inline
-def _p256_mont_mul(a: Limbs[4], b: Limbs[4], p: Limbs[4]) -> Limbs[4]:
-    """P-256 Montgomery multiplication with R = 2^256 and N0 = 1. The sparse prime allows
-    shift-and-add reduction.
-    """
-    var a0 = a.limbs[0]
-    var a1 = a.limbs[1]
-    var a2 = a.limbs[2]
-    var a3 = a.limbs[3]
-
-    var bi = b.limbs[0]
-    var p0 = UInt128(a0) * UInt128(bi)
-    var p1 = UInt128(a1) * UInt128(bi)
-    var p2 = UInt128(a2) * UInt128(bi)
-    var p3 = UInt128(a3) * UInt128(bi)
-    var acc0 = UInt64(p0 & _MASK64)
-    var s = (p1 & _MASK64) + (p0 >> UInt128(64))
-    var acc1 = UInt64(s & _MASK64)
-    s = (p2 & _MASK64) + (p1 >> UInt128(64)) + (s >> UInt128(64))
-    var acc2 = UInt64(s & _MASK64)
-    s = (p3 & _MASK64) + (p2 >> UInt128(64)) + (s >> UInt128(64))
-    var acc3 = UInt64(s & _MASK64)
-    var acc4 = UInt64(p3 >> UInt128(64)) + UInt64(s >> UInt128(64))
-    var acc5 = UInt64(0)
-
-    comptime for i in range(1, 4):
-        # Compute the next limb-product row before applying the reduction terms
-        # derived from acc0.
-        bi = b.limbs[i]
-        p0 = UInt128(a0) * UInt128(bi)
-        p1 = UInt128(a1) * UInt128(bi)
-        p2 = UInt128(a2) * UInt128(bi)
-        p3 = UInt128(a3) * UInt128(bi)
-
-        var t0 = acc0 << 32
-        var t1 = acc0 >> 32
-        var t2 = acc0 - t0
-        # Wrapped subtraction borrows exactly when its result exceeds acc0.
-        var t3 = acc0 - t1 - UInt64(t2 > acc0)
-        s = UInt128(acc1) + UInt128(t0)
-        acc0 = UInt64(s & _MASK64)
-        s = UInt128(acc2) + UInt128(t1) + (s >> UInt128(64))
-        acc1 = UInt64(s & _MASK64)
-        s = UInt128(acc3) + UInt128(t2) + (s >> UInt128(64))
-        acc2 = UInt64(s & _MASK64)
-        s = UInt128(acc4) + UInt128(t3) + (s >> UInt128(64))
-        acc3 = UInt64(s & _MASK64)
-        acc4 = acc5 + UInt64(s >> UInt128(64))
-
-        s = UInt128(acc0) + (p0 & _MASK64)
-        acc0 = UInt64(s & _MASK64)
-        s = UInt128(acc1) + (p1 & _MASK64) + (s >> UInt128(64))
-        acc1 = UInt64(s & _MASK64)
-        s = UInt128(acc2) + (p2 & _MASK64) + (s >> UInt128(64))
-        acc2 = UInt64(s & _MASK64)
-        s = UInt128(acc3) + (p3 & _MASK64) + (s >> UInt128(64))
-        acc3 = UInt64(s & _MASK64)
-        acc4 += UInt64(s >> UInt128(64))
-        s = UInt128(acc1) + (p0 >> UInt128(64))
-        acc1 = UInt64(s & _MASK64)
-        s = UInt128(acc2) + (p1 >> UInt128(64)) + (s >> UInt128(64))
-        acc2 = UInt64(s & _MASK64)
-        s = UInt128(acc3) + (p2 >> UInt128(64)) + (s >> UInt128(64))
-        acc3 = UInt64(s & _MASK64)
-        s = UInt128(acc4) + (p3 >> UInt128(64)) + (s >> UInt128(64))
-        acc4 = UInt64(s & _MASK64)
-        acc5 = UInt64(s >> UInt128(64))
-
-    var t0 = acc0 << 32
-    var t1 = acc0 >> 32
-    var t2 = acc0 - t0
-    var t3 = acc0 - t1 - UInt64(t2 > acc0)
-    s = UInt128(acc1) + UInt128(t0)
-    acc0 = UInt64(s & _MASK64)
-    s = UInt128(acc2) + UInt128(t1) + (s >> UInt128(64))
-    acc1 = UInt64(s & _MASK64)
-    s = UInt128(acc3) + UInt128(t2) + (s >> UInt128(64))
-    acc2 = UInt64(s & _MASK64)
-    s = UInt128(acc4) + UInt128(t3) + (s >> UInt128(64))
-    acc3 = UInt64(s & _MASK64)
-    acc4 = acc5 + UInt64(s >> UInt128(64))
-
-    return _p256_final_sub(acc0, acc1, acc2, acc3, acc4, p)
-
-
-@always_inline
-def _p256_mont_sqr(a: Limbs[4], p: Limbs[4]) -> Limbs[4]:
-    """Square in P-256 Montgomery form, computing each off-diagonal product once."""
-    var a0 = a.limbs[0]
-    var a1 = a.limbs[1]
-    var a2 = a.limbs[2]
-    var a3 = a.limbs[3]
-
-    var p10 = UInt128(a1) * UInt128(a0)
-    var p20 = UInt128(a2) * UInt128(a0)
-    var p30 = UInt128(a3) * UInt128(a0)
-    var p21 = UInt128(a2) * UInt128(a1)
-    var p31 = UInt128(a3) * UInt128(a1)
-    var p32 = UInt128(a3) * UInt128(a2)
-
-    var acc1 = UInt64(p10 & _MASK64)
-    var s = (p20 & _MASK64) + (p10 >> UInt128(64))
-    var acc2 = UInt64(s & _MASK64)
-    s = (p30 & _MASK64)
-        + (p20 >> UInt128(64))
-        + (p21 & _MASK64)
-        + (s >> UInt128(64))
-    var acc3 = UInt64(s & _MASK64)
-    s = (p30 >> UInt128(64))
-        + (p21 >> UInt128(64))
-        + (p31 & _MASK64)
-        + (s >> UInt128(64))
-    var acc4 = UInt64(s & _MASK64)
-    s = (p31 >> UInt128(64)) + (p32 & _MASK64) + (s >> UInt128(64))
-    var acc5 = UInt64(s & _MASK64)
-    var acc6 = UInt64(p32 >> UInt128(64)) + UInt64(s >> UInt128(64))
-
-    var acc7 = acc6 >> 63
-    acc6 = (acc6 << 1) | (acc5 >> 63)
-    acc5 = (acc5 << 1) | (acc4 >> 63)
-    acc4 = (acc4 << 1) | (acc3 >> 63)
-    acc3 = (acc3 << 1) | (acc2 >> 63)
-    acc2 = (acc2 << 1) | (acc1 >> 63)
-    acc1 = acc1 << 1
-
-    var d0 = UInt128(a0) * UInt128(a0)
-    var d1 = UInt128(a1) * UInt128(a1)
-    var d2 = UInt128(a2) * UInt128(a2)
-    var d3 = UInt128(a3) * UInt128(a3)
-    var acc0 = UInt64(d0 & _MASK64)
-    s = UInt128(acc1) + (d0 >> UInt128(64))
-    acc1 = UInt64(s & _MASK64)
-    s = UInt128(acc2) + (d1 & _MASK64) + (s >> UInt128(64))
-    acc2 = UInt64(s & _MASK64)
-    s = UInt128(acc3) + (d1 >> UInt128(64)) + (s >> UInt128(64))
-    acc3 = UInt64(s & _MASK64)
-    s = UInt128(acc4) + (d2 & _MASK64) + (s >> UInt128(64))
-    acc4 = UInt64(s & _MASK64)
-    s = UInt128(acc5) + (d2 >> UInt128(64)) + (s >> UInt128(64))
-    acc5 = UInt64(s & _MASK64)
-    s = UInt128(acc6) + (d3 & _MASK64) + (s >> UInt128(64))
-    acc6 = UInt64(s & _MASK64)
-    acc7 = acc7 + UInt64(d3 >> UInt128(64)) + UInt64(s >> UInt128(64))
-
-    comptime for _ in range(4):
-        var t0 = acc0 << 32
-        var t1 = acc0 >> 32
-        var t2 = acc0 - t0
-        var t3 = acc0 - t1 - UInt64(t2 > acc0)
-        s = UInt128(acc1) + UInt128(t0)
-        acc0 = UInt64(s & _MASK64)
-        s = UInt128(acc2) + UInt128(t1) + (s >> UInt128(64))
-        acc1 = UInt64(s & _MASK64)
-        s = UInt128(acc3) + UInt128(t2) + (s >> UInt128(64))
-        acc2 = UInt64(s & _MASK64)
-        acc3 = t3 + UInt64(s >> UInt128(64))
-
-    s = UInt128(acc0) + UInt128(acc4)
-    acc0 = UInt64(s & _MASK64)
-    s = UInt128(acc1) + UInt128(acc5) + (s >> UInt128(64))
-    acc1 = UInt64(s & _MASK64)
-    s = UInt128(acc2) + UInt128(acc6) + (s >> UInt128(64))
-    acc2 = UInt64(s & _MASK64)
-    s = UInt128(acc3) + UInt128(acc7) + (s >> UInt128(64))
-    acc3 = UInt64(s & _MASK64)
-    acc4 = UInt64(s >> UInt128(64))
-
-    return _p256_final_sub(acc0, acc1, acc2, acc3, acc4, p)
-
-
-@always_inline
 def mont_mul[N: Int, N0: UInt64](a: Limbs[N], b: Limbs[N], p: Limbs[N]) -> Limbs[N]:
-    """Montgomery multiplication with R = 2^(64*N). Dispatch to the specialized P-256 reduction
-    or generic CIOS according to N and n0.
+    """Montgomery multiplication with R = 2^(64*N), using generic CIOS.
     """
-    comptime if N == 4 and N0 == UInt64(1):
-        var a4 = Limbs[4](
-            a.limbs[0], a.limbs[1], a.limbs[2], a.limbs[3]
-        )
-        var b4 = Limbs[4](
-            b.limbs[0], b.limbs[1], b.limbs[2], b.limbs[3]
-        )
-        var p4 = Limbs[4](
-            p.limbs[0], p.limbs[1], p.limbs[2], p.limbs[3]
-        )
-        var fast = _p256_mont_mul(a4, b4, p4)
-        var out = Limbs[N].zero()
-        comptime for i in range(4):
-            out.limbs[i] = fast.limbs[i]
-        return out
     var acc = Array[UInt64, 16](fill=0)
     comptime for i in range(N):
         var bi = b.limbs[i]
@@ -458,19 +257,7 @@ def square_mod[N: Int, N0: UInt64](a: Limbs[N], p: Limbs[N], rr: Limbs[N]) -> Li
 
 @always_inline
 def mont_sqr[N: Int, N0: UInt64](a: Limbs[N], p: Limbs[N]) -> Limbs[N]:
-    """Square in Montgomery form, using symmetric products on the P-256 path."""
-    comptime if N == 4 and N0 == UInt64(1):
-        var a4 = Limbs[4](
-            a.limbs[0], a.limbs[1], a.limbs[2], a.limbs[3]
-        )
-        var p4 = Limbs[4](
-            p.limbs[0], p.limbs[1], p.limbs[2], p.limbs[3]
-        )
-        var fast = _p256_mont_sqr(a4, p4)
-        var out = Limbs[N].zero()
-        comptime for i in range(4):
-            out.limbs[i] = fast.limbs[i]
-        return out
+    """Square in Montgomery form."""
     return mont_mul[N, N0](a, a, p)
 
 
@@ -584,139 +371,10 @@ def sqn[N: Int, N0: UInt64](x: Limbs[N], n: Int, p: Limbs[N]) -> Limbs[N]:
     return r
 
 
-# Bernstein–Yang inversion using 62-bit signed limbs and fixed divstep batches.
-comptime _P256Signed62 = StaticTuple[Int64, 5]
-comptime _P256M62 = Int64(0x3FFFFFFFFFFFFFFF)
-
-
-@always_inline
-def _p256_to_signed62(x: Limbs[4]) -> _P256Signed62:
-    var out = _P256Signed62()
-    out[0] = Int64(x.limbs[0] & UInt64(_P256M62))
-    out[1] = Int64(((x.limbs[0] >> 62) | (x.limbs[1] << 2)) & UInt64(_P256M62))
-    out[2] = Int64(((x.limbs[1] >> 60) | (x.limbs[2] << 4)) & UInt64(_P256M62))
-    out[3] = Int64(((x.limbs[2] >> 58) | (x.limbs[3] << 6)) & UInt64(_P256M62))
-    out[4] = Int64(x.limbs[3] >> 56)
-    return out
-
-
-@always_inline
-def _p256_divstep_row[modular: Bool](
-    a: _P256Signed62, b: _P256Signed62, u: Int64, v: Int64, p: _P256Signed62
-) -> _P256Signed62:
-    # Apply one transition row and divide by 2^62. Modular rows add a
-    # correction multiple of p so the division is exact.
-    var carry = Int128(u) * Int128(a[0]) + Int128(v) * Int128(b[0])
-    var correction = Int64(0)
-    comptime if modular:
-        correction = (u & (a[4] >> 63)) + (v & (b[4] >> 63))
-        # p == -1 modulo 2^62, so p^-1 == -1 as well.
-        correction -= Int64((UInt64(correction) - UInt64(carry)) & UInt64(_P256M62))
-        carry += Int128(correction) * Int128(p[0])
-    carry >>= 62
-    var out = _P256Signed62()
-    comptime for i in range(1, 5):
-        carry += Int128(u) * Int128(a[i]) + Int128(v) * Int128(b[i])
-        comptime if modular:
-            carry += Int128(correction) * Int128(p[i])
-        out[i - 1] = Int64(carry) & _P256M62
-        carry >>= 62
-    out[4] = Int64(carry)
-    return out
-
-
-# Build the 59-divstep transition matrix. Starting at 8I keeps the
-# coefficients scaled to match the 62-bit row updates above.
-@no_inline
-def _p256_divsteps59(
-    zeta_in: Int64, f_in: Int64, g_in: Int64
-) -> Tuple[Int64, Int64, Int64, Int64, Int64]:
-    var zeta = zeta_in
-    var f = UInt64(f_in)
-    var g = UInt64(g_in)
-    var u = UInt64(8)
-    var v = UInt64(0)
-    var q = UInt64(0)
-    var r = UInt64(8)
-    for _ in range(59):
-        var c1 = UInt64(zeta >> 63)
-        var mask1 = c1
-        var c2 = g & UInt64(1)
-        var mask2 = UInt64(0) - c2
-        var x = (f ^ mask1) - mask1
-        var y = (u ^ mask1) - mask1
-        var z = (v ^ mask1) - mask1
-        g += x & mask2
-        q += y & mask2
-        r += z & mask2
-        mask1 &= mask2
-        zeta = (zeta ^ Int64(mask1)) - Int64(1)
-        f += g & mask1
-        u += q & mask1
-        v += r & mask1
-        g >>= 1
-        u <<= 1
-        v <<= 1
-    return zeta, Int64(u), Int64(v), Int64(q), Int64(r)
-
-
-@no_inline
-def _p256_inv_divsteps(x: Limbs[4], p: Limbs[4], rr: Limbs[4]) -> Limbs[4]:
-    var modulus = _p256_to_signed62(p)
-    var f = modulus
-    var g = _p256_to_signed62(x)
-    var d = _P256Signed62()
-    comptime for i in range(5):
-        d[i] = 0
-    # Input and output are Montgomery residues: seed e with R^2.
-    var e = _p256_to_signed62(rr)
-    var zeta = Int64(-1)
-    for _ in range(10):
-        var step = _p256_divsteps59(zeta, f[0], g[0])
-        zeta = step[0]
-        var next_f = _p256_divstep_row[False](f, g, step[1], step[2], modulus)
-        var next_g = _p256_divstep_row[False](f, g, step[3], step[4], modulus)
-        var next_d = _p256_divstep_row[True](d, e, step[1], step[2], modulus)
-        var next_e = _p256_divstep_row[True](d, e, step[3], step[4], modulus)
-        f = next_f
-        g = next_g
-        d = next_d
-        e = next_e
-    # Normalize d from (-2p, p), accounting for the final gcd f = +/-1.
-    var negative = d[4] >> 63
-    var sign = f[4] >> 63
-    comptime for i in range(5):
-        d[i] += modulus[i] & negative
-        d[i] = (d[i] ^ sign) - sign
-    comptime for i in range(4):
-        d[i + 1] += d[i] >> 62
-        d[i] &= _P256M62
-    negative = d[4] >> 63
-    comptime for i in range(5):
-        d[i] += modulus[i] & negative
-    comptime for i in range(4):
-        d[i + 1] += d[i] >> 62
-        d[i] &= _P256M62
-    return Limbs[4](
-        UInt64(d[0]) | (UInt64(d[1]) << 62),
-        (UInt64(d[1]) >> 2) | (UInt64(d[2]) << 60),
-        (UInt64(d[2]) >> 4) | (UInt64(d[3]) << 58),
-        (UInt64(d[3]) >> 6) | (UInt64(d[4]) << 56)
-    )
-
-
 @no_inline
 def inv_p[N: Int, N0: UInt64](x: Limbs[N], p: Limbs[N], rr: Limbs[N]) -> Limbs[N]:
-    comptime if N == 4 and N0 == UInt64(1):
-        var x4 = Limbs[4](x.limbs[0], x.limbs[1], x.limbs[2], x.limbs[3])
-        var p4 = Limbs[4](p.limbs[0], p.limbs[1], p.limbs[2], p.limbs[3])
-        var rr4 = Limbs[4](rr.limbs[0], rr.limbs[1], rr.limbs[2], rr.limbs[3])
-        var fast = _p256_inv_divsteps(x4, p4, rr4)
-        var out = Limbs[N].zero()
-        comptime for i in range(4):
-            out.limbs[i] = fast.limbs[i]
-        return out
-    # Invert with the fixed Fermat addition chain for P-256 (four limbs) or P-384 (six).
+    comptime assert N == 6, "inv_p supports the P-384 field only"
+    # Invert with the fixed Fermat addition chain for the P-384 field prime.
     var x2 = mont_mul[N, N0](mont_sqr[N, N0](x, p), x, p)
     var x3 = mont_mul[N, N0](mont_sqr[N, N0](x2, p), x, p)
     var x6 = mont_mul[N, N0](sqn[N, N0](x3, 3, p), x3, p)
@@ -724,25 +382,16 @@ def inv_p[N: Int, N0: UInt64](x: Limbs[N], p: Limbs[N], rr: Limbs[N]) -> Limbs[N
     var x15 = mont_mul[N, N0](sqn[N, N0](x12, 3, p), x3, p)
     var x30 = mont_mul[N, N0](sqn[N, N0](x15, 15, p), x15, p)
     var x32 = mont_mul[N, N0](sqn[N, N0](x30, 2, p), x2, p)
-    if N == 4:
-        var t = mont_mul[N, N0](sqn[N, N0](x32, 32, p), x, p)
-        t = sqn[N, N0](t, 96, p)
-        t = mont_mul[N, N0](sqn[N, N0](t, 32, p), x32, p)
-        t = mont_mul[N, N0](sqn[N, N0](t, 32, p), x32, p)
-        t = mont_mul[N, N0](sqn[N, N0](t, 30, p), x30, p)
-        t = mont_mul[N, N0](sqn[N, N0](t, 2, p), x, p)
-        return t
-    else:
-        var x60 = mont_mul[N, N0](sqn[N, N0](x30, 30, p), x30, p)
-        var x120 = mont_mul[N, N0](sqn[N, N0](x60, 60, p), x60, p)
-        var x240 = mont_mul[N, N0](sqn[N, N0](x120, 120, p), x120, p)
-        var x255 = mont_mul[N, N0](sqn[N, N0](x240, 15, p), x15, p)
-        var t2 = sqn[N, N0](x255, 1, p)
-        t2 = mont_mul[N, N0](sqn[N, N0](t2, 32, p), x32, p)
-        t2 = sqn[N, N0](t2, 64, p)
-        t2 = mont_mul[N, N0](sqn[N, N0](t2, 30, p), x30, p)
-        t2 = mont_mul[N, N0](sqn[N, N0](t2, 2, p), x, p)
-        return t2
+    var x60 = mont_mul[N, N0](sqn[N, N0](x30, 30, p), x30, p)
+    var x120 = mont_mul[N, N0](sqn[N, N0](x60, 60, p), x60, p)
+    var x240 = mont_mul[N, N0](sqn[N, N0](x120, 120, p), x120, p)
+    var x255 = mont_mul[N, N0](sqn[N, N0](x240, 15, p), x15, p)
+    var t2 = sqn[N, N0](x255, 1, p)
+    t2 = mont_mul[N, N0](sqn[N, N0](t2, 32, p), x32, p)
+    t2 = sqn[N, N0](t2, 64, p)
+    t2 = mont_mul[N, N0](sqn[N, N0](t2, 30, p), x30, p)
+    t2 = mont_mul[N, N0](sqn[N, N0](t2, 2, p), x, p)
+    return t2
 
 
 @always_inline

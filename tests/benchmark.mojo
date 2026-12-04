@@ -41,9 +41,6 @@ from thistle.ml_dsa import (
 from thistle.ed25519 import (
     Ed25519SigningKey, ed25519_verify, ed25519_generate_public_key
 )
-from thistle.p256 import (
-    p256_public_key, p256_ecdsa_sign, p256_ecdsa_verify
-)
 from thistle.p384 import (
     p384_public_key, p384_ecdsa_sign, p384_ecdsa_verify
 )
@@ -392,65 +389,32 @@ def benchmark_mldsa_set(
 
 
 def benchmark_p384(duration_secs: Float64) -> String:
-    var scalar256 = Array[UInt8, 32](fill=0)
-    var out256 = Array[UInt8, 65](fill=0)
-    scalar256[31] = 7
-    var scalar256_span = Span[UInt8, ...](scalar256)
-    _ = p256_public_key(
-        scalar256_span, Span[mut=True, UInt8, ...](out256)
-    )
-    var count256 = 0
-    var start = perf_counter()
-    while perf_counter() - start < duration_secs:
-        _ = p256_public_key(
-            scalar256_span, Span[mut=True, UInt8, ...](out256)
-        )
-        count256 += 1
-    var duration256 = perf_counter() - start
-
     var scalar = Array[UInt8, 48](fill=0)
     var out = Array[UInt8, 97](fill=0)
     scalar[47] = 7
     var scalar_span = Span[UInt8, ...](scalar)
     _ = p384_public_key(scalar_span, Span[mut=True, UInt8, ...](out))
     var count = 0
-    start = perf_counter()
+    var start = perf_counter()
     while perf_counter() - start < duration_secs:
         _ = p384_public_key(scalar_span, Span[mut=True, UInt8, ...](out))
         count += 1
     var duration = perf_counter() - start
     var ops = Float64(count) / duration
     return (
-        "p256-public-key | throughput: "
-        + String(Float64(count256) / duration256) + " ops/s, ops: "
-        + String(count256) + ", time: " + String(duration256) + "s\n"
-        + "p384-public-key | throughput: " + String(ops) + " ops/s, ops: " + String(count) + ", time: " + String(duration) + "s"
+        "p384-public-key | throughput: " + String(ops) + " ops/s, ops: " + String(count) + ", time: " + String(duration) + "s"
     )
 
 
 def benchmark_ecdsa(duration_secs: Float64) -> String:
-    var p256_key = Array[UInt8, 32](fill=1)
     var p384_key = Array[UInt8, 48](fill=1)
     var message = Array[UInt8, 64](fill=7)
-    var p256_sig = Array[UInt8, 64](fill=0)
     var p384_sig = Array[UInt8, 96](fill=0)
-    var p256_pk = Array[UInt8, 65](fill=0)
     var p384_pk = Array[UInt8, 97](fill=0)
     var msg = Span[UInt8, ...](message)
 
-    var p256_count = 0
-    var start = perf_counter()
-    while perf_counter() - start < duration_secs:
-        _ = p256_ecdsa_sign(
-            Span[UInt8, ...](p256_key),
-            msg,
-            Span[mut=True, UInt8, ...](unsafe_ptr=p256_sig.unsafe_ptr(), length=64)
-        )
-        p256_count += 1
-    var p256_time = perf_counter() - start
-
     var p384_count = 0
-    start = perf_counter()
+    var start = perf_counter()
     while perf_counter() - start < duration_secs:
         _ = p384_ecdsa_sign(
             Span[UInt8, ...](p384_key),
@@ -460,23 +424,9 @@ def benchmark_ecdsa(duration_secs: Float64) -> String:
         p384_count += 1
     var p384_time = perf_counter() - start
 
-    _ = p256_public_key(
-        Span[UInt8, ...](p256_key), Span[mut=True, UInt8, ...](p256_pk)
-    )
     _ = p384_public_key(
         Span[UInt8, ...](p384_key), Span[mut=True, UInt8, ...](p384_pk)
     )
-    var p256_verify_count = 0
-    var p256_verify_failures = 0
-    start = perf_counter()
-    while perf_counter() - start < duration_secs:
-        if not p256_ecdsa_verify(
-            Span[UInt8, ...](p256_pk), msg, Span[UInt8, ...](p256_sig)
-        ):
-            p256_verify_failures += 1
-        p256_verify_count += 1
-    var p256_verify_time = perf_counter() - start
-
     var p384_verify_count = 0
     var p384_verify_failures = 0
     start = perf_counter()
@@ -489,17 +439,13 @@ def benchmark_ecdsa(duration_secs: Float64) -> String:
     var p384_verify_time = perf_counter() - start
 
     var result = (
-        "p256-ecdsa-sign | throughput: "
-        + String(Float64(p256_count) / p256_time) + " ops/s\n"
-        + "p384-ecdsa-sign | throughput: "
+        "p384-ecdsa-sign | throughput: "
         + String(Float64(p384_count) / p384_time) + " ops/s\n"
-        + "p256-ecdsa-verify | throughput: "
-        + String(Float64(p256_verify_count) / p256_verify_time) + " ops/s\n"
         + "p384-ecdsa-verify | throughput: "
         + String(Float64(p384_verify_count) / p384_verify_time) + " ops/s"
     )
-    if p256_verify_failures + p384_verify_failures > 0:
-        result += " [" + String(p256_verify_failures + p384_verify_failures) + " FAILED VERIFICATIONS]"
+    if p384_verify_failures > 0:
+        result += " [" + String(p384_verify_failures) + " FAILED VERIFICATIONS]"
     return result
 
 

@@ -16,7 +16,6 @@ from thistle.blake3 import blake3_hash
 from thistle.pbkdf2 import hmac_sha256, hmac_sha384
 from thistle.x25519 import x25519
 from thistle.ed25519 import ed25519_sign
-from thistle.p256 import p256_public_key, p256_ecdsa_sign
 from thistle.p384 import p384_public_key, p384_ecdsa_sign
 from thistle.ml_kem import mlkem512_keygen, mlkem512_encaps, mlkem512_decaps
 
@@ -451,26 +450,6 @@ def run_ed25519(mut rng: Rng) raises -> Bool:
     return _report("ed25519 sign (fixed/random key)", times, cls)
 
 
-def run_p256(mut rng: Rng) raises -> Bool:
-    var cls = _classes(N_ASYM, rng)
-    var times = List[Float64](capacity=N_ASYM)
-    var out = List[UInt8]()
-    for _ in range(65):
-        out.append(0)
-    var sink: UInt8 = 0
-    for i in range(N_ASYM):
-        var sc = _valid_scalar(32, rng, cls[i] == 0)
-        var t0 = perf_counter_ns()
-        var ok = p256_public_key(
-            Span[UInt8, ...](sc), Span[mut=True, UInt8, ...](out)
-        )
-        times.append(Float64(perf_counter_ns() - t0))
-        sink ^= out[0] ^ (UInt8(1) if ok else UInt8(0))
-    if sink == 42:
-        print("")
-    return _report("p-256 scalar mult (fixed/random scalar)", times, cls)
-
-
 def run_p384(mut rng: Rng) raises -> Bool:
     var cls = _classes(N_ASYM, rng)
     var times = List[Float64](capacity=N_ASYM)
@@ -489,27 +468,6 @@ def run_p384(mut rng: Rng) raises -> Bool:
     if sink == 42:
         print("")
     return _report("p-384 scalar mult (fixed/random scalar)", times, cls)
-
-
-def run_p256_sign(mut rng: Rng) -> Bool:
-    var cls = _classes(N_ASYM, rng)
-    var times = List[Float64](capacity=N_ASYM)
-    var message = List[UInt8](length=32, fill=0xA5)
-    var signature = List[UInt8](unsafe_uninit_length=64)
-    var sink: UInt8 = 0
-    for i in range(N_ASYM):
-        var private_key = _valid_scalar(32, rng, cls[i] == 0)
-        var t0 = perf_counter_ns()
-        var ok = p256_ecdsa_sign(
-            Span[UInt8, ...](private_key),
-            Span[UInt8, ...](message),
-            Span[mut=True, UInt8, ...](signature)
-        )
-        times.append(Float64(perf_counter_ns() - t0))
-        sink ^= signature[0] ^ (UInt8(1) if ok else UInt8(0))
-    if sink == 42:
-        print("")
-    return _report("p-256 ECDSA sign (fixed/random key)", times, cls)
 
 
 def run_p384_sign(mut rng: Rng) -> Bool:
@@ -617,11 +575,7 @@ def main() raises:
         any_leak = True
     if run_ed25519(rng):
         any_leak = True
-    if run_p256(rng):
-        any_leak = True
     if run_p384(rng):
-        any_leak = True
-    if run_p256_sign(rng):
         any_leak = True
     if run_p384_sign(rng):
         any_leak = True

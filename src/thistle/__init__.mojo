@@ -44,13 +44,6 @@ from .x25519 import x25519, x25519_checked, x25519_public_key, x25519_keygen
 from .ed25519 import (
     ed25519_generate_public_key, ed25519_sign, ed25519_verify, Ed25519SigningKey
 )
-from .p256 import (
-    p256_public_key, p256_ecdh, p256_keygen,
-    p256_ecdsa_sign, p256_ecdsa_sign_digest,
-    p256_ecdsa_verify, p256_ecdsa_verify_digest,
-    p256_ecdsa_sign_der, p256_ecdsa_verify_der,
-    P256_SIZE, P256_POINT_SIZE, P256_SIGNATURE_SIZE
-)
 from .p384 import (
     p384_public_key, p384_ecdh, p384_keygen,
     p384_ecdsa_sign, p384_ecdsa_sign_digest,

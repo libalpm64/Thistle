@@ -21,7 +21,7 @@ struct StackBuffer[T: Copyable & Deinitable & Defaultable, N: Int]:
 
     @always_inline
     def __init__(out self, *, var fill: Self.T):
-        self._data = Array[Self.T, Self.N](fill=fill^)
+        self._data = Array[Self.T, Self.N](fill=fill)
         self._len = Self.N
 
     @always_inline
@@ -195,7 +195,7 @@ def nibble_to_hex_char(nibble: UInt8) -> UInt8:
 def bytes_to_hex_simd(data: Pointer[mut=False, UInt8, _, address_space=_], len: Int) -> String:
     if len < 0 or len > Int.MAX // 2:
         abort("Hex input length cannot be negative or overflow the output size")
-    var result = String(capacity=len * 2)
+    var result = String(capacity_bytes=len * 2)
     for i in range(len):
         var b = data[unsafe_offset=i]
         result += chr(Int(nibble_to_hex_char((b >> 4) & 0x0F)))
@@ -215,7 +215,7 @@ def bytes_to_hex(data: Span[UInt8, ...]) -> String:
 
 def bytes_to_hex(data: SIMD[DType.uint8, 16]) -> String:
     """Encode a 16-byte vector as lowercase hexadecimal."""
-    var result = String(capacity=32)
+    var result = String(capacity_bytes=32)
     for i in range(16):
         var b = data[i]
         result += chr(Int(nibble_to_hex_char((b >> 4) & 0x0F)))

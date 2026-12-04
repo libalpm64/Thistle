@@ -3,7 +3,7 @@
 from std.collections import List
 from std.memory import Pointer, unsafe_memcpy, unsafe_memset_zero
 from std.bit import rotate_bits_right, byte_swap
-from std.builtin.simd import SIMD
+from std.simd import SIMD
 from std.builtin.dtype import DType
 from std.sys import CompilationTarget
 from std.utils import StaticTuple

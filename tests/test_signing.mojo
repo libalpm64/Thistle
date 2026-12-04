@@ -1,17 +1,5 @@
 from std.collections import List
 from std.python import Python, PythonObject
-from thistle.p256 import (
-    p256_ecdsa_sign,
-    p256_ecdsa_verify,
-    p256_ecdsa_sign_der,
-    p256_ecdsa_verify_der,
-    p256_keygen,
-    p256_public_key,
-    _n as p256_order,
-    _p as p256_prime,
-    _rr as p256_rr,
-    _from_be as p256_from_be
-)
 from thistle.p384 import (
     p384_ecdsa_sign,
     p384_ecdsa_verify,
@@ -21,7 +9,7 @@ from thistle.p384 import (
     p384_public_key,
     _n as p384_order
 )
-from thistle.weierstrass import Limbs, rfc6979, to_be, inv_p
+from thistle.weierstrass import Limbs, rfc6979, to_be
 from thistle.x25519 import x25519_keygen, x25519_public_key
 from thistle.pbkdf2 import hmac_sha384
 from thistle.rsa import (
@@ -111,12 +99,6 @@ def test_rfc6979_retries() raises:
     # Expected RFC 6979 sec. 3.2 values were generated independently with Python's
     # hmac module.
     # Skipping accepted candidates models a signing retry after r or s is zero.
-    _check_rfc6979[4](p256_order(), 1, 0,
-        "010497d369b3d525ca15ec29c104a694210bb59ff6cabfc10afe6df0283896df")
-    _check_rfc6979[4](p256_order(), 1, 1,
-        "a9b1a1a84a4c2f96b6158ed7a81404c50cb74373c22e8d9e02d0411d719acae2")
-    _check_rfc6979[4](p256_order(), 1, 2,
-        "440961852bb5677a94a39212b0276edfe0ac86a12b044522406b2d6319d42b76")
     _check_rfc6979[6](p384_order(), 1, 0,
         "c730f3b3fa52e209d24d0d776455dcfa9a0e406a47c8c288e6953a08282c59f3c1abd70265fb70f2ce59ce85187234b1")
     _check_rfc6979[6](p384_order(), 1, 1,
@@ -135,89 +117,6 @@ def test_rfc6979_retries() raises:
     reject384.limbs[5] = UInt64(1) << 63
     _check_rfc6979[6](reject384, 1, 0,
         "356500a840f183300b64b173f17285bd28ef210f695dc5933a3b611122d53a2d37d4e7d6d5a28b924e3efbcaab47989b")
-
-
-def test_p256() raises:
-    var private_key = hex_bytes(
-        "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721"
-    )
-    var public_key = hex_bytes(
-        "0460FED4BA255A9D31C961EB74C6356D68"
-        "C049B8923B61FA6CE669622E60F29FB6"
-        "7903FE1008B8BC99A41AE9E95628BC64"
-        "F2F1B20C2D7E9F5177A3C294D4462299"
-    )
-    var expected = hex_bytes(
-        "EFD48B2AACB6A8FD1140DD9CD45E81D6"
-        "9D2C877B56AAF991C34D0EA84EAF3716"
-        "F7CB1C942D657C41D436C7A1B6E29F65"
-        "F3E900DBB9AFF4064DC4AB2F843ACDA8"
-    )
-    var message = hex_bytes("73616D706C65")
-    var signature = List[UInt8](unsafe_uninit_length=64)
-    if not p256_ecdsa_sign(
-        Span[UInt8, ...](private_key),
-        Span[UInt8, ...](message),
-        Span[mut=True, UInt8, ...](signature)
-    ):
-        raise Error("P-256 signing failed")
-    if not equal(signature, expected):
-        raise Error("P-256 RFC 6979 vector mismatch")
-    if not p256_ecdsa_verify(
-        Span[UInt8, ...](public_key),
-        Span[UInt8, ...](message),
-        Span[UInt8, ...](signature)
-    ):
-        raise Error("P-256 verification failed")
-    signature[0] ^= 1
-    if p256_ecdsa_verify(
-        Span[UInt8, ...](public_key),
-        Span[UInt8, ...](message),
-        Span[UInt8, ...](signature)
-    ):
-        raise Error("P-256 accepted a changed signature")
-    var der = p256_ecdsa_sign_der(
-        Span[UInt8, ...](private_key), Span[UInt8, ...](message)
-    )
-    if not p256_ecdsa_verify_der(
-        Span[UInt8, ...](public_key),
-        Span[UInt8, ...](message),
-        Span[UInt8, ...](der)
-    ):
-        raise Error("P-256 DER signature failed")
-
-
-def test_p256_field_inverse() raises:
-    # Cross-check raw Montgomery residues against Python integer inversion, including
-    # zero, carry boundaries, and full-width inputs.
-    var builtins = Python.import_module("builtins")
-    var rng = Python.import_module("random").Random(57971)
-    var modulus = builtins.int(
-        "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16
-    )
-    var r2 = builtins.pow(builtins.int(2), 512, modulus)
-    var cases = builtins.list()
-    cases.append(0)
-    cases.append(modulus - 1)
-    cases.append(modulus - 2)
-    for bit in range(256):
-        var power = builtins.int(1) << bit
-        cases.append(power - 1)
-        cases.append(power)
-        cases.append(power + 1)
-        cases.append(rng.randrange(1, modulus))
-    for value in cases:
-        var encoded = hex_bytes(String(builtins.format(value, "064x")))
-        var input = p256_from_be(Span[UInt8, ...](encoded))
-        var expected_value = builtins.int(0)
-        if Bool(py=value != 0):
-            expected_value = (builtins.pow(value, -1, modulus) * r2) % modulus
-        var expected = hex_bytes(String(builtins.format(expected_value, "064x")))
-        var inverse = inv_p[4, UInt64(1)](input, p256_prime(), p256_rr())
-        var output = List[UInt8](length=32, fill=0)
-        to_be(inverse, output.unsafe_ptr())
-        if not equal(output, expected):
-            raise Error("P-256 Montgomery inverse mismatch")
 
 
 def test_p384() raises:
@@ -277,16 +176,6 @@ def test_p384() raises:
 
 
 def test_keygen() raises:
-    var p256_pair = p256_keygen()
-    var p256_private = p256_pair[0].copy()
-    var p256_public = p256_pair[1].copy()
-    var p256_check = List[UInt8](unsafe_uninit_length=65)
-    if not p256_public_key(
-        Span[UInt8, ...](p256_private),
-        Span[mut=True, UInt8, ...](p256_check)
-    ) or not equal(p256_public, p256_check):
-        raise Error("P-256 key generation failed")
-
     var p384_pair = p384_keygen()
     var p384_private = p384_pair[0].copy()
     var p384_public = p384_pair[1].copy()
@@ -516,8 +405,7 @@ def test_rsa_signing() raises:
 def run_ecdsa_file(
     json: PythonObject,
     builtins: PythonObject,
-    path: String,
-    curve_size: Int
+    path: String
 ) raises -> Bool:
     var file = builtins.open(path, "r")
     var root = json.load(file)
@@ -529,19 +417,11 @@ def run_ecdsa_file(
         for test in group["tests"]:
             var message = hex_bytes(String(test["msg"]))
             var signature = hex_bytes(String(test["sig"]))
-            var valid: Bool
-            if curve_size == 32:
-                valid = p256_ecdsa_verify_der(
-                    Span[UInt8, ...](public_key),
-                    Span[UInt8, ...](message),
-                    Span[UInt8, ...](signature)
-                )
-            else:
-                valid = p384_ecdsa_verify_der(
-                    Span[UInt8, ...](public_key),
-                    Span[UInt8, ...](message),
-                    Span[UInt8, ...](signature)
-                )
+            var valid = p384_ecdsa_verify_der(
+                Span[UInt8, ...](public_key),
+                Span[UInt8, ...](message),
+                Span[UInt8, ...](signature)
+            )
             var result = String(test["result"])
             if (
                 (result == "valid" and valid)
@@ -560,19 +440,7 @@ def test_ecdsa_wycheproof() raises:
     var json = Python.import_module("json")
     var builtins = Python.import_module("builtins")
     var ok = run_ecdsa_file(
-        json,
-        builtins,
-        "tests/Wycheproof/ecdsa_secp256r1_sha256_test.json",
-        32
-    )
-    ok = (
-        run_ecdsa_file(
-            json,
-            builtins,
-            "tests/Wycheproof/ecdsa_secp384r1_sha384_test.json",
-            48
-        )
-        and ok
+        json, builtins, "tests/Wycheproof/ecdsa_secp384r1_sha384_test.json"
     )
     if not ok:
         raise Error("Wycheproof ECDSA failures")
@@ -704,8 +572,6 @@ def test_rsa_pss_wycheproof() raises:
 def main() raises:
     test_hmac_sha384()
     test_rfc6979_retries()
-    test_p256()
-    test_p256_field_inverse()
     test_p384()
     test_keygen()
     test_rsa_inverse_widths()

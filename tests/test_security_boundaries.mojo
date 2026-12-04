@@ -13,7 +13,6 @@ from thistle.ed25519 import (
     ed25519_generate_public_key,
     ed25519_sign
 )
-from thistle.p256 import p256_ecdsa_sign, p256_public_key
 from thistle.p384 import p384_ecdsa_sign, p384_public_key
 from thistle.pbkdf2 import (
     PBKDF2_SHA256_MAX_DKLEN,
@@ -325,31 +324,16 @@ def main() raises:
     if not rejected:
         raise Error("ChaCha20-Poly1305 accepted an undersized destination")
 
-    var p256_private = List[UInt8](length=32, fill=0)
-    p256_private[31] = 1
     var p384_private = List[UInt8](length=48, fill=0)
     p384_private[47] = 1
-    var p256_output = List[UInt8](length=64, fill=0)
     var p384_output = List[UInt8](length=96, fill=0)
-    if p256_public_key(
-        Span[UInt8, ...](p256_private),
-        Span[mut=True, UInt8, ...](p256_output)
-    ):
-        raise Error("P-256 public-key API accepted an undersized destination")
     if p384_public_key(
         Span[UInt8, ...](p384_private),
         Span[mut=True, UInt8, ...](p384_output)
     ):
         raise Error("P-384 public-key API accepted an undersized destination")
 
-    var short_signature = List[UInt8](length=63, fill=0)
     var short_signature384 = List[UInt8](length=95, fill=0)
-    if p256_ecdsa_sign(
-        Span[UInt8, ...](p256_private),
-        Span[UInt8, ...](plaintext),
-        Span[mut=True, UInt8, ...](short_signature)
-    ):
-        raise Error("P-256 signing accepted an undersized destination")
     if p384_ecdsa_sign(
         Span[UInt8, ...](p384_private),
         Span[UInt8, ...](plaintext),

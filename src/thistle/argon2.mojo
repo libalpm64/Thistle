@@ -718,7 +718,7 @@ def _phc_decode(text: String) raises -> List[UInt8]:
     var padded = text
     while padded.byte_length() % 4 != 0:
         padded += "="
-    var decoded = b64decode[validate=True](padded)
+    var decoded = b64decode(padded)
     if _phc_base64(Span[UInt8](decoded)) != text:
         raise Error("Noncanonical PHC base64")
     return decoded^

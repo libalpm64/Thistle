@@ -1,7 +1,10 @@
-"""Ed25519 signing and strict signature verification (RFC 8032, sec. 5.1)."""
+"""Ed25519 signing and strict signature verification (RFC 8032, sec. 5.1).
+
+WARNING: Standalone Ed25519 is discouraged for long-term security.
+"""
 from std.builtin.globals import global_constant
 from std.builtin.dtype import DType
-from std.builtin.simd import SIMD
+from std.simd import SIMD
 from std.memory import bitcast
 from std.os import abort
 from std.sys import inlined_assembly
@@ -808,6 +811,7 @@ def _double_scalar_mult_vartime(a: Span[UInt8, ...], A: EdwardsPoint, b: Span[UI
 
 
 @no_inline
+@deprecated("Standalone Ed25519 is discouraged for long-term security.")
 def ed25519_generate_public_key(
     private_key: Span[UInt8, ...], output: Span[mut=True, UInt8, ...]
 ) raises:
@@ -837,6 +841,7 @@ def ed25519_generate_public_key(
 
 
 @no_inline
+@deprecated("Standalone Ed25519 is discouraged for long-term security.")
 def ed25519_sign(
     private_key: Span[UInt8, ...],
     message: Span[UInt8, ...],
@@ -919,6 +924,7 @@ struct Ed25519SigningKey(Copyable):
     var _prefix: Array[UInt8, 32]
     var _a_enc: Array[UInt8, 32]
 
+    @deprecated("Standalone Ed25519 is discouraged for long-term security.")
     def __init__(out self, private_key: Span[UInt8, ...]) raises:
         if len(private_key) != 32:
             raise Error("Ed25519 private key must be 32 bytes")
@@ -960,6 +966,7 @@ struct Ed25519SigningKey(Copyable):
         return True
 
     @no_inline
+    @deprecated("Standalone Ed25519 is discouraged for long-term security.")
     def sign(
         self, message: Span[UInt8, ...], output: Span[mut=True, UInt8, ...]
     ) raises:
@@ -1011,6 +1018,7 @@ struct Ed25519SigningKey(Copyable):
 
 
 @no_inline
+@deprecated("Standalone Ed25519 is discouraged for long-term security.")
 def ed25519_verify(public_key: Span[UInt8, ...], message: Span[UInt8, ...], signature: Span[UInt8, ...]
 ) -> Bool:
     """Verify canonical encodings and S < L using [S]B = R + [k]A (RFC 8032, sec. 5.1.7).

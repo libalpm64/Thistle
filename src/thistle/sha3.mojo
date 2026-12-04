@@ -2,7 +2,7 @@
 
 from std.bit import rotate_bits_left
 from std.builtin.dtype import DType
-from std.builtin.simd import SIMD
+from std.simd import SIMD
 from std.collections import List
 from std.memory import Pointer, stack_allocation, unsafe_memcpy, unsafe_memset_zero
 from std.os import abort

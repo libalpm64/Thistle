@@ -1,4 +1,7 @@
-"""X25519 key agreement (RFC 7748, secs. 5 and 6.1), with raw and all-zero-checking interfaces."""
+"""X25519 key agreement (RFC 7748, secs. 5 and 6.1), with raw and all-zero-checking interfaces.
+
+WARNING: Standalone X25519 is discouraged for long-term security.
+"""
 
 from .curve25519 import FieldElement51
 from .random import random_bytes
@@ -117,6 +120,7 @@ def _x25519[basepoint: Bool](
 
 
 @always_inline
+@deprecated("Standalone X25519 is discouraged for long-term security.")
 def x25519(
     scalar_in: Span[UInt8, ...], point: Span[UInt8, ...], output: Span[mut=True, UInt8, ...]
 ) raises:
@@ -126,13 +130,14 @@ def x25519(
     _x25519[False](scalar_in, point, output)
 
 
+@deprecated("Standalone X25519 is discouraged for long-term security.")
 def x25519_checked(
     scalar_in: Span[UInt8, ...],
     point: Span[UInt8, ...],
     output: Span[mut=True, UInt8, ...]
 ) raises:
     """Compute X25519 and reject an all-zero shared secret (RFC 7748, sec. 6.1)."""
-    x25519(scalar_in, point, output)
+    _x25519[False](scalar_in, point, output)
     var out_ptr = output.unsafe_ptr()
     var nonzero_acc: UInt8 = 0
     for i in range(32):
@@ -141,7 +146,7 @@ def x25519_checked(
         raise Error("X25519 shared secret is all-zero (low-order point)")
 
 
-def x25519_public_key(
+def _x25519_public_key(
     private_key: Span[UInt8, ...], output: Span[mut=True, UInt8, ...]
 ) raises:
     if len(private_key) != 32:
@@ -170,13 +175,22 @@ def x25519_public_key(
         scalar_ptr.unsafe_store[volatile=True](i, UInt8(0))
 
 
+@deprecated("Standalone X25519 is discouraged for long-term security.")
+def x25519_public_key(
+    private_key: Span[UInt8, ...], output: Span[mut=True, UInt8, ...]
+) raises:
+    """Derive the X25519 public key; see the module security advisory."""
+    _x25519_public_key(private_key, output)
+
+
+@deprecated("Standalone X25519 is discouraged for long-term security.")
 def x25519_keygen() raises -> Tuple[List[UInt8], List[UInt8]]:
     """Return (private_key, public_key), deriving the public key from base point u = 9 (RFC 7748,
     sec. 6.1).
     """
     var private_key = random_bytes(32)
     var public_key = List[UInt8](unsafe_uninit_length=32)
-    x25519_public_key(
+    _x25519_public_key(
         Span[UInt8, ...](private_key),
         Span[mut=True, UInt8, ...](public_key)
     )

@@ -1,7 +1,7 @@
 """PBKDF2 (RFC 8018, sec. 5.2) and HMAC (RFC 2104) with SHA-2 (FIPS 180-4)."""
 from std.collections import List
 from std.memory import unsafe_memcpy, Pointer
-from std.builtin.simd import SIMD
+from std.simd import SIMD
 from std.builtin.dtype import DType
 from std.bit import byte_swap
 from .utils import StackBuffer, volatile_wipe

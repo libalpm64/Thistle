@@ -54,7 +54,7 @@ def _print_chunk(
 
 def main() raises:
     print("from std.builtin.dtype import DType")
-    print("from std.builtin.simd import SIMD")
+    print("from std.simd import SIMD")
     print("from std.collections import Array")
     print()
 

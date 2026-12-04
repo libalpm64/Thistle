@@ -2,7 +2,7 @@
 
 from std.bit import byte_swap
 from std.builtin.dtype import DType
-from std.builtin.simd import SIMD
+from std.simd import SIMD
 from std.memory import Pointer, bitcast, unsafe_memset_zero
 from std.sys import (
     llvm_intrinsic,

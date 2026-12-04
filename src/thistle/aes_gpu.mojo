@@ -4,7 +4,7 @@
 
 from std.bit import byte_swap
 from std.collections import Array
-from std.gpu import global_idx
+from max.gpu import global_idx
 from std.memory import Pointer
 from .aes import (
     _ct_encrypt_state,
