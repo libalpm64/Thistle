@@ -20,8 +20,8 @@ def _validate_aes_rounds(rounds: Int):
 
 @always_inline
 def _validate_aes_block_count(num_blocks: Int):
-    if num_blocks < 0:
-        abort("AES block count cannot be negative")
+    if num_blocks < 0 or num_blocks > Int.MAX // 16:
+        abort("AES block count out of range")
 
 
 @always_inline
@@ -37,6 +37,7 @@ def _ct_encrypt1(
     _ct_encrypt_blocks[1](bp, skey.unsafe_ptr(), rounds)
     for i in range(16):
         block[unsafe_offset=i] = bp[unsafe_offset=i]
+    volatile_wipe(bp, 64)
 
 
 @always_inline
@@ -184,12 +185,10 @@ def cpu_xts_mul_alpha_inplace(tweak_ptr: Pointer[mut=True, UInt8, _, address_spa
     """Multiply the little-endian XTS tweak by x modulo x^128 + x^7 + x^2 + x + 1 (XTS-AES; NIST
     SP 800-38E).
     """
-    var carry = (tweak_ptr.unsafe_load(15) & 0x80) != 0
+    var mask = UInt8(0) - (tweak_ptr.unsafe_load(15) >> UInt8(7))
     for i in range(15, 0, -1):
         tweak_ptr.unsafe_store(i, (tweak_ptr.unsafe_load(i) << UInt8(1)) | (tweak_ptr.unsafe_load(i - 1) >> UInt8(7)))
-    var t0 = tweak_ptr.unsafe_load(0) << UInt8(1)
-    if carry:
-        t0 = t0 ^ UInt8(0x87)
+    var t0 = (tweak_ptr.unsafe_load(0) << UInt8(1)) ^ (mask & UInt8(0x87))
     tweak_ptr.unsafe_store(0, t0)
 
 
@@ -216,13 +215,13 @@ def cpu_aes_xts_kernel(
 
     _ct_encrypt1(wp, skey2, rounds)
 
+    var xored = StackBuffer[UInt8, 16]()
+    var xp = xored.ptr()
     var i = 0
     while i < num_blocks:
         var in_block = input_ptr.unsafe_offset(i * 16)
         var out_block = output_ptr.unsafe_offset(i * 16)
 
-        var xored = StackBuffer[UInt8, 16]()
-        var xp = xored.ptr()
         for j in range(16):
             xp.unsafe_store(j, in_block.unsafe_load(j) ^ wp.unsafe_load(j))
 
@@ -236,19 +235,14 @@ def cpu_aes_xts_kernel(
     volatile_wipe(skey1.unsafe_ptr(), len(skey1))
     volatile_wipe(skey2.unsafe_ptr(), len(skey2))
     volatile_wipe(wp, 16)
+    volatile_wipe(xp, 16)
 
 
 @always_inline
 def sub_word(w: UInt32) -> UInt32:
     """Apply the Boyar-Peralta circuit for the AES S-box (FIPS 197, sec. 5.1.1) to four bytes."""
-    var blk = Array[UInt8, 16](fill=0)
-    var bp = blk.unsafe_ptr()
-    bp[unsafe_offset=0] = UInt8((w >> 24) & 0xff)
-    bp[unsafe_offset=1] = UInt8((w >> 16) & 0xff)
-    bp[unsafe_offset=2] = UInt8((w >> 8) & 0xff)
-    bp[unsafe_offset=3] = UInt8(w & 0xff)
     var q = Array[SIMD[DType.uint64, 1], 8](fill=0)
-    var pair = _ct_interleave_in[1](_ct_le32(bp, 0), 0, 0, 0)
+    var pair = _ct_interleave_in[1](SIMD[DType.uint64, 1](UInt64(byte_swap(w))), 0, 0, 0)
     q[0] = pair[0]
     q[4] = pair[1]
     _ct_ortho[1](q)
@@ -256,10 +250,8 @@ def sub_word(w: UInt32) -> UInt32:
     _ct_ortho[1](q)
     var ws = _ct_interleave_out[1](q[0], q[4])
     var v = UInt64(ws[0])
-    return (
-        (UInt32(v & 0xFF) << 24) | (UInt32((v >> 8) & 0xFF) << 16)
-        | (UInt32((v >> 16) & 0xFF) << 8) | UInt32((v >> 24) & 0xFF)
-    )
+    volatile_wipe(q.unsafe_ptr().unsafe_bitcast[UInt64](), 8)
+    return byte_swap(UInt32(v & 0xFFFFFFFF))
 
 comptime RCON: StaticTuple[UInt8, 11] = StaticTuple[UInt8, 11](
     0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36, 0x6c
@@ -718,32 +710,29 @@ def cpu_aes_ct_skey(
         var w2 = SIMD[DType.uint64, 1](UInt64(byte_swap(round_keys.unsafe_load(r * 4 + 2))))
         var w3 = SIMD[DType.uint64, 1](UInt64(byte_swap(round_keys.unsafe_load(r * 4 + 3))))
         var q = Array[SIMD[DType.uint64, 1], 8](fill=0)
-        for i in range(4):
-            var pair = _ct_interleave_in[1](w0, w1, w2, w3)
+        var pair = _ct_interleave_in[1](w0, w1, w2, w3)
+        comptime for i in range(4):
             q[i] = pair[0]
             q[i + 4] = pair[1]
         _ct_ortho[1](q)
         for i in range(8):
             skey.append(UInt64(q[i]))
+        volatile_wipe(q.unsafe_ptr().unsafe_bitcast[UInt64](), 8)
     return skey^
 
 
 @always_inline
 def _ct_le32(p: Pointer[mut=True, UInt8, _, address_space=_], off: Int) -> UInt64:
-    return (
-        UInt64(p.unsafe_load(off))
-        | (UInt64(p.unsafe_load(off + 1)) << 8)
-        | (UInt64(p.unsafe_load(off + 2)) << 16)
-        | (UInt64(p.unsafe_load(off + 3)) << 24)
+    return UInt64(
+        p.unsafe_offset(off).unsafe_bitcast[UInt32]().unsafe_load[width=1, alignment=1]()
     )
 
 
 @always_inline
 def _ct_store_le32(p: Pointer[mut=True, UInt8, _, address_space=_], off: Int, w: UInt64):
-    p.unsafe_store(off, UInt8(w & 0xFF))
-    p.unsafe_store(off + 1, UInt8((w >> 8) & 0xFF))
-    p.unsafe_store(off + 2, UInt8((w >> 16) & 0xFF))
-    p.unsafe_store(off + 3, UInt8((w >> 24) & 0xFF))
+    p.unsafe_offset(off).unsafe_bitcast[UInt32]().unsafe_store[width=1, alignment=1](
+        0, UInt32(w)
+    )
 
 
 @always_inline

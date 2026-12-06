@@ -9,7 +9,48 @@ from .pbkdf2 import hmac_sha384
 from .sha2 import sha384_hash
 from .utils import u64_nonzero_choice, u64_zero_choice, zero_list_u8
 from .weierstrass import (
-    Limbs, U384, Point, JacobianPoint, cmp as ws_cmp, sub_raw as ws_sub_raw, add_raw as ws_add_raw, select as ws_select, zero_choice as ws_zero_choice, add_mod as ws_add_mod, sub_mod as ws_sub_mod, from_be as ws_from_be, to_be as ws_to_be, mont_mul as ws_mont_mul, mont_sqr as ws_mont_sqr, to_mont as ws_to_mont, from_mont as ws_from_mont, mul_mod as ws_mul_mod, square_mod as ws_square_mod, is_on_curve as ws_is_on_curve, mul_small_mod as ws_mul_small_mod, jacobian_double_ct as ws_jacobian_double_ct, jacobian_add as ws_jacobian_add, jacobian_infinity as ws_jacobian_infinity, select_jacobian_ct as ws_select_jacobian_ct, jacobian_add_affine_non_equal_ct as ws_jacobian_add_affine, pow_mod as ws_pow_mod, sqn as ws_sqn, inv_p as ws_inv_p, jacobian_to_affine as ws_jacobian_to_affine, scalar_mult_jacobian_w5 as ws_scalar_mult_jacobian_w5, scalar_mult_base as ws_scalar_mult_base, scalar_mult_base_jacobian as ws_scalar_mult_base_jacobian, base_table_entry as ws_base_table_entry, mod_inv_ct as ws_mod_inv_ct, reduce_mod as ws_reduce_mod, point_add as ws_point_add, rfc6979 as ws_rfc6979
+    Limbs,
+    U384,
+    Point,
+    JacobianPoint,
+    cmp as ws_cmp,
+    sub_raw as ws_sub_raw,
+    add_raw as ws_add_raw,
+    select as ws_select,
+    zero_choice as ws_zero_choice,
+    is_valid_scalar_ct as ws_is_valid_scalar_ct,
+    add_mod as ws_add_mod,
+    sub_mod as ws_sub_mod,
+    from_be as ws_from_be,
+    to_be as ws_to_be,
+    mont_mul as ws_mont_mul,
+    mont_sqr as ws_mont_sqr,
+    to_mont as ws_to_mont,
+    from_mont as ws_from_mont,
+    mul_mod as ws_mul_mod,
+    square_mod as ws_square_mod,
+    is_on_curve as ws_is_on_curve,
+    mul_small_mod as ws_mul_small_mod,
+    jacobian_double_ct as ws_jacobian_double_ct,
+    jacobian_add as ws_jacobian_add,
+    jacobian_infinity as ws_jacobian_infinity,
+    select_jacobian_ct as ws_select_jacobian_ct,
+    jacobian_add_affine_non_equal_ct as ws_jacobian_add_affine,
+    pow_mod as ws_pow_mod,
+    sqn as ws_sqn,
+    inv_p as ws_inv_p,
+    jacobian_to_affine as ws_jacobian_to_affine,
+    scalar_mult_jacobian_w5 as ws_scalar_mult_jacobian_w5,
+    scalar_mult_base as ws_scalar_mult_base,
+    scalar_mult_base_jacobian as ws_scalar_mult_base_jacobian,
+    scalar_mult_base_public as ws_scalar_mult_base_public,
+    scalar_mult_public_wnaf as ws_scalar_mult_public_wnaf,
+    base_table_entry as ws_base_table_entry,
+    mod_inv_ct as ws_mod_inv_ct,
+    mod_inv_public as ws_mod_inv_public,
+    reduce_mod as ws_reduce_mod,
+    point_add as ws_point_add,
+    rfc6979 as ws_rfc6979,
 )
 
 comptime P384_SIZE = 48
@@ -362,9 +403,7 @@ def p384_decode_uncompressed(point: Span[UInt8, ...]) -> P384Point:
     2.3.4).
     """
     if len(point) == 49 and (point[0] == 0x02 or point[0] == 0x03):
-        var x = _from_be(
-            Span[UInt8, ...](unsafe_ptr=point.unsafe_ptr().unsafe_offset(1), length=48)
-        )
+        var x = _from_be(point[1:49])
         if _cmp(x, _p()) >= 0:
             return P384Point()
         var xx = _square_mod(x, _p())
@@ -382,8 +421,8 @@ def p384_decode_uncompressed(point: Span[UInt8, ...]) -> P384Point:
         return p
     if len(point) != P384_POINT_SIZE or point[0] != 0x04:
         return P384Point()
-    var x = _from_be(Span[UInt8, ...](unsafe_ptr=point.unsafe_ptr().unsafe_offset(1), length=48))
-    var y = _from_be(Span[UInt8, ...](unsafe_ptr=point.unsafe_ptr().unsafe_offset(49), length=48))
+    var x = _from_be(point[1:49])
+    var y = _from_be(point[49:97])
     var p = P384Point(x, y, False)
     if not _is_on_curve(p):
         return P384Point()
@@ -412,7 +451,7 @@ def p384_public_key(
     if len(private_key) != 48 or len(output) < P384_POINT_SIZE:
         return False
     var d = _from_be(private_key)
-    if d.is_zero() or _cmp(d, _n()) >= 0:
+    if not ws_is_valid_scalar_ct(d, _n()):
         _wipe_u384(d)
         return False
     var q = _scalar_mult_base(d)
@@ -433,7 +472,7 @@ def p384_ecdh(
     if len(private_key) != 48 or len(output) < P384_SIZE:
         return False
     var d = _from_be(private_key)
-    if d.is_zero() or _cmp(d, _n()) >= 0:
+    if not ws_is_valid_scalar_ct(d, _n()):
         _wipe_u384(d)
         return False
     var q = p384_decode_uncompressed(public_key)
@@ -443,8 +482,12 @@ def p384_ecdh(
     var shared = _scalar_mult(d, q)
     _wipe_u384(d)
     if shared.infinity:
+        _wipe_u384(shared.x)
+        _wipe_u384(shared.y)
         return False
     _to_be(shared.x, output.unsafe_ptr())
+    _wipe_u384(shared.x)
+    _wipe_u384(shared.y)
     return True
 
 
@@ -533,7 +576,7 @@ def p384_ecdsa_sign_digest(
         return False
     var signature_ptr = signature.unsafe_ptr()
     var d = _from_be(private_key)
-    if d.is_zero() or _cmp(d, _n()) >= 0:
+    if not ws_is_valid_scalar_ct(d, _n()):
         _wipe_u384(d)
         return False
     var z = _reduce_n(_from_be(digest))
@@ -609,15 +652,28 @@ def p384_ecdsa_verify_digest(
     if r.is_zero() or s.is_zero() or _cmp(r, _n()) >= 0 or _cmp(s, _n()) >= 0:
         return False
     var z = _reduce_n(_from_be(digest))
-    var w = _n_inv(s)
+    var w = ws_mod_inv_public(s, _n())
     var u1 = _n_mul(z, w)
     var u2 = _n_mul(r, w)
-    var p1 = _scalar_mult_base_jacobian(u1)
-    var p2 = _scalar_mult_jacobian(u2, q)
-    var point = _jacobian_to_affine(_jacobian_add(p1, p2))
-    if point.infinity:
+    ref table = global_constant[p384_base_table()]()
+    var p1 = ws_scalar_mult_base_public[6, _N0](
+        table.unsafe_ptr(), u1, _p(), _rr(), _one_mont()
+    )
+    var p2 = ws_scalar_mult_public_wnaf[6, _N0](
+        u2, Point[6](q.x, q.y, q.infinity), _p(), _rr(), _one_mont()
+    )
+    var sum = ws_jacobian_add[6, _N0](p1, p2, _p(), _rr(), _one_mont())
+    if sum.infinity or sum.z.is_zero():
         return False
-    return _eq(_reduce_n(point.x), r)
+    # Check (X / Z^2 mod p) mod n == r without a final field inversion:
+    # since p < 2*n, affine x equals either r or (r + n) when r + n < p.
+    var z2 = _mont_sqr(sum.z)
+    if _eq(sum.x, _mont_mul(_to_mont(r), z2)):
+        return True
+    var r_plus_n, carry = _add_raw(r, _n())
+    if carry == 0 and _cmp(r_plus_n, _p()) < 0:
+        return _eq(sum.x, _mont_mul(_to_mont(r_plus_n), z2))
+    return False
 
 
 def p384_ecdsa_verify(
@@ -667,7 +723,7 @@ def p384_keygen() raises -> Tuple[List[UInt8], List[UInt8]]:
     while True:
         var private_key = random_bytes(48)
         var d = _from_be(Span[UInt8, ...](private_key))
-        if not d.is_zero() and _cmp(d, _n()) < 0:
+        if ws_is_valid_scalar_ct(d, _n()):
             var public_key = List[UInt8](unsafe_uninit_length=97)
             if p384_public_key(
                 Span[UInt8, ...](private_key),

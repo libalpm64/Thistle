@@ -199,7 +199,11 @@ struct Scalar(ImplicitlyCopyable):
         s[0] &= 0xF8
         s[31] &= 0x7F
         s[31] |= 0x40
-        return Scalar.from_bytes(Span[UInt8, ...](unsafe_ptr=s.unsafe_ptr(), length=32))
+        var result = Scalar.from_bytes(Span[UInt8, ...](unsafe_ptr=s.unsafe_ptr(), length=32))
+        var sp = s.unsafe_ptr()
+        for i in range(32):
+            sp.unsafe_store[volatile=True](i, UInt8(0))
+        return result
 
     def __add__(self, other: Scalar) -> Scalar:
         comptime MASK = (UInt64(1) << 52) - 1
@@ -214,7 +218,7 @@ struct Scalar(ImplicitlyCopyable):
         return self._sub(other)
 
     def __neg__(self) -> Scalar:
-        return Scalar(L_LIMBS)._sub(self)
+        return Scalar(SIMD[DType.uint64, 8](0))._sub(self)
 
     def __mul__(self, other: Scalar) -> Scalar:
         return self._montgomery_mul(other)
@@ -660,7 +664,9 @@ def _base_table_lookup(ptr: Pointer[mut=False, UInt64, _], j: Int, digit: Int) -
     for k in range(1, 9):
         var cand = (base.unsafe_offset((k - 1) * 16)).unsafe_load[width=16, alignment=8]()
         var diff = absv ^ UInt64(k)
-        var match_mask = UInt64(0) - ((diff - 1) >> 63)
+        var match_mask = inlined_assembly[
+            "", UInt64, constraints="=r,0", has_side_effect=True
+        ](UInt64(0) - ((diff - 1) >> 63))
         acc = acc ^ ((acc ^ cand) & SIMD[DType.uint64, 16](match_mask))
     var sign_mask = sign.cast[DType.uint64]()
     var yp = SIMD[DType.uint64, 8](acc[0], acc[1], acc[2], acc[3], acc[4], 0, 0, 0)
@@ -691,9 +697,9 @@ def _mul_base_ct(scalar: Span[UInt8, ...]) -> EdwardsPoint:
     P = _edwards_double_standalone(P)
     for i in range(0, 64, 2):
         P = _add_affine_niels(P, _base_table_lookup(tptr, i >> 1, digits[i]))
-    var dptr = digits.unsafe_ptr().unsafe_bitcast[UInt64]()
+    var dptr = digits.unsafe_ptr()
     for i in range(64):
-        dptr.unsafe_store[volatile=True](i, UInt64(0))
+        dptr.unsafe_store[volatile=True](i, 0)
     return P
 
 

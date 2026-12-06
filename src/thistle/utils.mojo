@@ -2,7 +2,7 @@
 
 from std.bit import byte_swap
 from std.os import abort
-from std.sys import simd_width_of
+from std.sys import simd_width_of, inlined_assembly
 from std.memory import Pointer
 
 
@@ -105,6 +105,18 @@ struct StackBuffer[T: Copyable & Deinitable & Defaultable, N: Int]:
             .unsafe_address_space_cast[address_space]()
         )
 
+    @always_inline
+    def as_span(self) -> Span[Self.T, origin_of(self._data)]:
+        return Span[Self.T, origin_of(self._data)](
+            unsafe_ptr=self._data.unsafe_ptr(), length=self._len
+        )
+
+    @always_inline
+    def as_mut_span(mut self) -> Span[Self.T, origin_of(self._data)]:
+        return Span[Self.T, origin_of(self._data)](
+            unsafe_ptr=self._data.unsafe_ptr(), length=self._len
+        )
+
 
 @always_inline
 def load_32be(ptr: Pointer[mut=False, UInt8, _, address_space=_], offset: Int) -> UInt32:
@@ -118,8 +130,7 @@ def load_64be(ptr: Pointer[mut=False, UInt8, _, address_space=_], offset: Int) -
 
 @always_inline
 def store_64be(p: Pointer[mut=True, UInt8, _, address_space=_], off: Int, v: UInt64):
-    for i in range(8):
-        p[unsafe_offset=off + i] = UInt8((v >> UInt64(56 - 8 * i)) & 0xFF)
+    p.unsafe_offset(off).unsafe_bitcast[UInt64]().unsafe_store[width=1, alignment=1](0, byte_swap(v))
 
 
 @always_inline
@@ -146,14 +157,38 @@ def u64_zero_choice(x: UInt64) -> UInt64:
     return u64_nonzero_choice(x) ^ UInt64(1)
 
 
+@always_inline
+def ct_barrier_u64(x: UInt64) -> UInt64:
+    """Prevent the compiler from reasoning about or branching on a secret-derived word."""
+    return inlined_assembly["", UInt64, constraints="=r,0", has_side_effect=True](x)
+
+
+@always_inline
+def ct_mask_u64(choice: UInt64) -> UInt64:
+    """Convert a 0/1 choice into an all-zeros/all-ones mask behind an optimization barrier."""
+    return ct_barrier_u64(UInt64(0) - choice)
+
+
+@always_inline
+def ct_equal_16(a: Span[UInt8, ...], b: Span[UInt8, ...]) -> Bool:
+    """Constant-time 16-byte comparison with an optimization barrier."""
+    if len(a) != 16 or len(b) != 16:
+        return False
+    var diff = UInt64(0)
+    for i in range(16):
+        diff |= UInt64(a[i] ^ b[i])
+    return ct_barrier_u64(diff) == 0
+
+
 def zero_stack_u8(mut data: StackBuffer[UInt8, ...]):
     comptime W = simd_width_of[DType.uint8]()
     var ptr = data.ptr()
+    var cap = data.capacity()
     var i = 0
-    while i + W <= data.len():
+    while i + W <= cap:
         ptr.unsafe_store[width=W, volatile=True](i, SIMD[DType.uint8, W](0))
         i += W
-    while i < data.len():
+    while i < cap:
         ptr.unsafe_store[volatile=True](i, UInt8(0))
         i += 1
     data.clear()
@@ -161,8 +196,15 @@ def zero_stack_u8(mut data: StackBuffer[UInt8, ...]):
 
 @always_inline
 def volatile_wipe(ptr: Pointer[mut=True, UInt8, _, address_space=_], n: Int):
-    for i in range(n):
+    var i = 0
+    while i + 8 <= n:
+        ptr.unsafe_offset(i).unsafe_bitcast[UInt64]().unsafe_store[
+            alignment=1, volatile=True
+        ](0, UInt64(0))
+        i += 8
+    while i < n:
         ptr.unsafe_store[volatile=True](i, UInt8(0))
+        i += 1
 
 
 @always_inline

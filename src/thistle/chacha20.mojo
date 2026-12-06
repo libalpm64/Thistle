@@ -17,6 +17,12 @@ def _rotl[shift: Int, W: Int](x: SIMD[DType.uint32, W]) -> SIMD[DType.uint32, W]
             return bitcast[DType.uint32, W](
                 h.shuffle[1, 0, 3, 2, 5, 4, 7, 6]()
             )
+        elif W == 8:
+            return bitcast[DType.uint32, W](
+                h.shuffle[
+                    1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14
+                ]()
+            )
         elif W == 16:
             return bitcast[DType.uint32, W](
                 h.shuffle[
@@ -32,6 +38,14 @@ def _rotl[shift: Int, W: Int](x: SIMD[DType.uint32, W]) -> SIMD[DType.uint32, W]
         comptime if W == 4:
             return bitcast[DType.uint32, W](
                 b.shuffle[3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14]()
+            )
+        elif W == 8:
+            return bitcast[DType.uint32, W](
+                b.shuffle[
+                    3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14,
+                    19, 16, 17, 18, 23, 20, 21, 22, 27, 24, 25, 26, 31, 28,
+                    29, 30
+                ]()
             )
         elif W == 16:
             return bitcast[DType.uint32, W](
@@ -289,76 +303,6 @@ def _diag16[back: Bool](
 
 
 @always_inline
-def chacha20_x12_core_rows(
-    init0: SIMD[DType.uint32, 16],
-    init1: SIMD[DType.uint32, 16],
-    init2: SIMD[DType.uint32, 16],
-    init3a: SIMD[DType.uint32, 16],
-    init3b: SIMD[DType.uint32, 16],
-    init3c: SIMD[DType.uint32, 16]
-) -> Tuple[
-    SIMD[DType.uint32, 16], SIMD[DType.uint32, 16], SIMD[DType.uint32, 16],
-    SIMD[DType.uint32, 16], SIMD[DType.uint32, 16], SIMD[DType.uint32, 16],
-    SIMD[DType.uint32, 16], SIMD[DType.uint32, 16], SIMD[DType.uint32, 16],
-    SIMD[DType.uint32, 16], SIMD[DType.uint32, 16], SIMD[DType.uint32, 16]
-]:
-    var a0 = init0
-    var a1 = init1
-    var a2 = init2
-    var a3 = init3a
-    var b0 = init0
-    var b1 = init1
-    var b2 = init2
-    var b3 = init3b
-    var c0 = init0
-    var c1 = init1
-    var c2 = init2
-    var c3 = init3c
-
-    comptime for _ in range(10):
-        _qr16(a0, a1, a2, a3)
-        _qr16(b0, b1, b2, b3)
-        _qr16(c0, c1, c2, c3)
-        _diag16[False](a1, a2, a3)
-        _diag16[False](b1, b2, b3)
-        _diag16[False](c1, c2, c3)
-        _qr16(a0, a1, a2, a3)
-        _qr16(b0, b1, b2, b3)
-        _qr16(c0, c1, c2, c3)
-        _diag16[True](a1, a2, a3)
-        _diag16[True](b1, b2, b3)
-        _diag16[True](c1, c2, c3)
-
-    a0 = a0 + init0
-    a1 = a1 + init1
-    a2 = a2 + init2
-    a3 = a3 + init3a
-    b0 = b0 + init0
-    b1 = b1 + init1
-    b2 = b2 + init2
-    b3 = b3 + init3b
-    c0 = c0 + init0
-    c1 = c1 + init1
-    c2 = c2 + init2
-    c3 = c3 + init3c
-
-    return Tuple(
-        _quad_block(a0, a1, a2, a3, 0),
-        _quad_block(a0, a1, a2, a3, 1),
-        _quad_block(a0, a1, a2, a3, 2),
-        _quad_block(a0, a1, a2, a3, 3),
-        _quad_block(b0, b1, b2, b3, 0),
-        _quad_block(b0, b1, b2, b3, 1),
-        _quad_block(b0, b1, b2, b3, 2),
-        _quad_block(b0, b1, b2, b3, 3),
-        _quad_block(c0, c1, c2, c3, 0),
-        _quad_block(c0, c1, c2, c3, 1),
-        _quad_block(c0, c1, c2, c3, 2),
-        _quad_block(c0, c1, c2, c3, 3)
-    )
-
-
-@always_inline
 def chacha20_octo_core_rows(
     init0: SIMD[DType.uint32, 16],
     init1: SIMD[DType.uint32, 16],
@@ -527,7 +471,7 @@ def chacha20_block(
 
 @always_inline
 def _xor_block64(
-    src: Pointer[mut=True, UInt8, _, address_space=_],
+    src: Pointer[mut=_, UInt8, _, address_space=_],
     dst: Pointer[mut=True, UInt8, _, address_space=_],
     keystream: SIMD[DType.uint32, 16],
     offset: Int
@@ -590,7 +534,7 @@ struct ChaCha20:
     @always_inline
     def _stream_xor(
         mut self,
-        src: Pointer[mut=True, UInt8, _, address_space=_],
+        src: Pointer[mut=_, UInt8, _, address_space=_],
         dst: Pointer[mut=True, UInt8, _, address_space=_],
         length: Int
     ) raises:
@@ -607,7 +551,6 @@ struct ChaCha20:
         if 256 <= length - offset:
             var state_rows = _quad_rows_init(self.key, self.counter, self.nonce)
             var counter_nonce_row = state_rows[3]
-            # The eight-block core limits live rows and register pressure in the bulk loop.
             while offset + 512 <= length:
                 var octo_keystream = chacha20_octo_core_rows(
                     state_rows[0], state_rows[1], state_rows[2],
@@ -661,8 +604,8 @@ struct ChaCha20:
         if len(ciphertext) < len(plaintext):
             raise Error("ChaCha20 ciphertext buffer too small")
         self._stream_xor(
-            plaintext.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin](),
-            ciphertext.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](),
+            plaintext.unsafe_ptr(),
+            ciphertext.unsafe_ptr(),
             len(plaintext)
         )
 
@@ -676,5 +619,5 @@ struct ChaCha20:
     def encrypt_inplace[origin: Origin[mut=True]](
         mut self, mut data: Span[mut=True, UInt8, origin]
     ) raises:
-        var p = data.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
-        self._stream_xor(p, p, len(data))
+        var p = data.unsafe_ptr()
+        self._stream_xor(p.unsafe_mut_cast[False]().unsafe_origin_cast[ImmutAnyOrigin](), p, len(data))

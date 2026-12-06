@@ -596,98 +596,103 @@ struct Argon2id:
             var segment_length = lane_length // 4
 
             var memory = alloc(Layout[UInt64](count=memory_blocks * 128)).unsafe_leak()
-            var scratch = alloc(Layout[UInt64](count=self.parallelism * 768)).unsafe_leak()
             try:
-                # Seed each lane with H′(H0 || LE32(block) || LE32(lane)) for blocks 0 and 1 (RFC
-                # 9106, sec. 3.2, steps 3-4).
-                unsafe_memcpy(dest=initial_block_input.ptr(), src=h0_buf.ptr(), count=64)
-                for lane in range(self.parallelism):
-                    for block_idx in range(2):
-                        store_le32(initial_block_input.ptr(), 64, block_idx)
-                        store_le32(initial_block_input.ptr(), 68, lane)
-                        variable_length_hash_into(
-                            1024,
-                            Span[UInt8, ...](unsafe_ptr=initial_block_input.ptr(), length=72),
-                            Span[mut=True, UInt8, ...](
-                                unsafe_ptr=initial_block_bytes.ptr(), length=1024
-                            ),
+                var scratch = alloc(Layout[UInt64](count=self.parallelism * 768)).unsafe_leak()
+                try:
+                    # Seed each lane with H′(H0 || LE32(block) || LE32(lane)) for blocks 0 and 1 (RFC
+                    # 9106, sec. 3.2, steps 3-4).
+                    unsafe_memcpy(dest=initial_block_input.ptr(), src=h0_buf.ptr(), count=64)
+                    for lane in range(self.parallelism):
+                        for block_idx in range(2):
+                            store_le32(initial_block_input.ptr(), 64, block_idx)
+                            store_le32(initial_block_input.ptr(), 68, lane)
+                            variable_length_hash_into(
+                                1024,
+                                Span[UInt8, ...](unsafe_ptr=initial_block_input.ptr(), length=72),
+                                Span[mut=True, UInt8, ...](
+                                    unsafe_ptr=initial_block_bytes.ptr(), length=1024
+                                ),
+                            )
+                            for k in range(128):
+                                var word = (
+                                    initial_block_bytes.ptr()
+                                    .unsafe_offset(k * 8)
+                                    .unsafe_bitcast[UInt64]()
+                                    .unsafe_load[width=1, alignment=1]()
+                                )
+                                memory[
+                                    unsafe_offset=lane * lane_length * 128 + block_idx * 128 + k
+                                ] = word
+                            zero_buffer(initial_block_bytes.ptr(), 1024)
+
+                    var iterations = self.iterations
+                    var type_code = self.type_code
+                    var parallelism = self.parallelism
+
+                    # Synchronize lanes at each slice boundary before cross-lane references advance (RFC
+                    # 9106, sec. 3.4).
+                    for pass_index in range(iterations):
+                        for slice_idx in range(4):
+                            var seg_start = slice_idx * segment_length
+                            var seg_end = (slice_idx + 1) * segment_length
+
+                            @always_inline
+                            def process_lane(lane: Int) {
+                                var scratch,
+                                var memory,
+                                var seg_start,
+                                var seg_end,
+                                var segment_length,
+                                var lane_length,
+                                var memory_blocks,
+                                var pass_index,
+                                var slice_idx,
+                                var iterations,
+                                var type_code,
+                                var parallelism,
+                            }:
+                                _argon2_process_lane(
+                                    scratch,
+                                    memory,
+                                    lane,
+                                    pass_index,
+                                    slice_idx,
+                                    seg_start,
+                                    seg_end,
+                                    segment_length,
+                                    lane_length,
+                                    memory_blocks,
+                                    iterations,
+                                    type_code,
+                                    parallelism,
+                                )
+
+                            if parallelism == 1:
+                                process_lane(0)
+                            else:
+                                parallelize(process_lane, parallelism)
+
+                    # XOR the final block of every lane, then apply H′ to produce the tag (RFC 9106,
+                    # sec. 3.2, steps 7-8).
+                    zero_buffer_u64(final_block.ptr(), 128)
+                    for lane in range(self.parallelism):
+                        var last_ptr = memory.unsafe_offset(
+                            lane * lane_length * 128 + (lane_length - 1) * 128
                         )
                         for k in range(128):
-                            var word = (
-                                initial_block_bytes.ptr()
-                                .unsafe_offset(k * 8)
-                                .unsafe_bitcast[UInt64]()
-                                .unsafe_load[width=1, alignment=1]()
-                            )
-                            memory[
-                                unsafe_offset=lane * lane_length * 128 + block_idx * 128 + k
-                            ] = word
-                        zero_buffer(initial_block_bytes.ptr(), 1024)
+                            final_block.ptr()[unsafe_offset=k] ^= last_ptr[unsafe_offset=k]
 
-                var iterations = self.iterations
-                var type_code = self.type_code
-                var parallelism = self.parallelism
-
-                # Synchronize lanes at each slice boundary before cross-lane references advance (RFC
-                # 9106, sec. 3.4).
-                for pass_index in range(iterations):
-                    for slice_idx in range(4):
-                        var seg_start = slice_idx * segment_length
-                        var seg_end = (slice_idx + 1) * segment_length
-
-                        @always_inline
-                        def process_lane(lane: Int) {
-                            var scratch,
-                            var memory,
-                            var seg_start,
-                            var seg_end,
-                            var segment_length,
-                            var lane_length,
-                            var memory_blocks,
-                            var pass_index,
-                            var slice_idx,
-                            var iterations,
-                            var type_code,
-                            var parallelism,
-                        }:
-                            _argon2_process_lane(
-                                scratch,
-                                memory,
-                                lane,
-                                pass_index,
-                                slice_idx,
-                                seg_start,
-                                seg_end,
-                                segment_length,
-                                lane_length,
-                                memory_blocks,
-                                iterations,
-                                type_code,
-                                parallelism,
-                            )
-
-                        parallelize(process_lane, parallelism)
-
-                # XOR the final block of every lane, then apply H′ to produce the tag (RFC 9106,
-                # sec. 3.2, steps 7-8).
-                zero_buffer_u64(final_block.ptr(), 128)
-                for lane in range(self.parallelism):
-                    var last_ptr = memory.unsafe_offset(
-                        lane * lane_length * 128 + (lane_length - 1) * 128
-                    )
                     for k in range(128):
-                        final_block.ptr()[unsafe_offset=k] ^= last_ptr[unsafe_offset=k]
-
-                for k in range(128):
-                    (final_bytes.ptr().unsafe_offset(k * 8)).unsafe_bitcast[UInt64]().unsafe_store[
-                        alignment=1
-                    ](0, final_block.ptr()[unsafe_offset=k])
-                return variable_length_hash(
-                    self.tag_length,
-                    Span[UInt8, ...](unsafe_ptr=final_bytes.ptr(), length=1024),
-                )
+                        (final_bytes.ptr().unsafe_offset(k * 8)).unsafe_bitcast[UInt64]().unsafe_store[
+                            alignment=1
+                        ](0, final_block.ptr()[unsafe_offset=k])
+                    return variable_length_hash(
+                        self.tag_length,
+                        Span[UInt8, ...](unsafe_ptr=final_bytes.ptr(), length=1024),
+                    )
+                finally:
+                    zero_and_free_u64(scratch, self.parallelism * 768)
             finally:
-                zero_and_free_u64(scratch, self.parallelism * 768)
                 zero_and_free_u64(memory, memory_blocks * 128)
         finally:
             zero_buffer(word_bytes.ptr(), 4)

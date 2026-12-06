@@ -354,12 +354,28 @@ struct KCipher2:
         self._init(key, iv)
 
     def __deinit__(deinit self):
-        # Take the address of the aggregate. A pointer to the first field only
-        # has that field's provenance and must not be indexed across the struct.
-        var p = Pointer(to=self).unsafe_bitcast[UInt32]()
-        for i in range(20):
-            p.unsafe_store[volatile=True](i, UInt32(0))
+        Pointer(to=self.a0).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.a1).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.a2).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.a3).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.a4).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b0).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b1).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b2).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b3).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b4).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b5).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b6).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b7).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b8).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b9).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.b10).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.l1).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.r1).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.l2).unsafe_store[volatile=True](0, UInt32(0))
+        Pointer(to=self.r2).unsafe_store[volatile=True](0, UInt32(0))
         Pointer(to=self._pending).unsafe_store[volatile=True](0, UInt64(0))
+        Pointer(to=self._pending_bytes).unsafe_store[volatile=True](0, 0)
 
     def _key_expansion(
         mut self, key: SIMD[DType.uint32, 4], iv: SIMD[DType.uint32, 4]
@@ -412,6 +428,8 @@ struct KCipher2:
         self.b8 = ik[7]
         self.b9 = ik[5]
         self.b10 = ik[6]
+        for i in range(12):
+            ik.unsafe_ptr().unsafe_store[volatile=True](i, UInt32(0))
 
         self.l1 = 0
         self.r1 = 0

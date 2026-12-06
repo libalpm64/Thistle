@@ -962,7 +962,7 @@ struct _RsaBlinding:
             var nonzero = UInt64(0)
             for i in range(key.k):
                 nonzero |= r[i]
-            if nonzero == 0 or _bn_ge(r, key.n, key.k):
+            if nonzero == 0 or _bn_ge_ct(r, key.n, key.k):
                 _wipe_bn(r, key.k)
                 continue
             var inverse, valid = _bn_inverse_odd(r, key)
@@ -1047,7 +1047,7 @@ struct RsaPrivateKey:
         for i in range(nb):
             var byte = UInt64(encoded[nb - 1 - i])
             input[i >> 3] |= byte << UInt64(8 * (i & 7))
-        if _bn_ge(input, self.public.n, k):
+        if _bn_ge_ct(input, self.public.n, k):
             _wipe_bn(input, k)
             return False
 
@@ -1055,21 +1055,25 @@ struct RsaPrivateKey:
         var blinded = blinding.blind(input, self.public)
         var result = _private_pow(self.public, self.d, blinded)
         result = blinding.unblind(result, self.public)
+        var sig_buf = Array[UInt8, 528](fill=0)
         for i in range(nb):
             var limb = result[(nb - 1 - i) >> 3]
-            signature[unsafe_offset=i] = UInt8((limb >> UInt64(8 * ((nb - 1 - i) & 7))) & 0xFF)
+            sig_buf[i] = UInt8((limb >> UInt64(8 * ((nb - 1 - i) & 7))) & 0xFF)
 
         var recovered = Array[UInt8, 528](fill=0)
-        var sig_span = Span[UInt8, ...](unsafe_ptr=signature, length=nb)
+        var sig_span = Span[UInt8, ...](unsafe_ptr=sig_buf.unsafe_ptr(), length=nb)
         var valid = self.public._public_op(sig_span, recovered.unsafe_ptr())
         var diff = UInt8(0)
         for i in range(nb):
             diff |= recovered[i] ^ encoded[i]
         valid = valid and diff == 0
-        if not valid:
+        if valid:
             for i in range(nb):
-                signature.unsafe_store[volatile=True](i, UInt8(0))
+                signature[unsafe_offset=i] = sig_buf[i]
 
+        for i in range(nb):
+            sig_buf.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
+            recovered.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
         _wipe_bn(input, k)
         _wipe_bn(blinded, k)
         _wipe_bn(result, k)
@@ -1407,7 +1411,7 @@ struct RsaCrtPrivateKey:
         var input = _bn_zero()
         for i in range(self.public.nb):
             input[i >> 3] |= UInt64(encoded[self.public.nb - 1 - i]) << UInt64(8 * (i & 7))
-        if _bn_ge(input, self.public.n, self.public.k):
+        if _bn_ge_ct(input, self.public.n, self.public.k):
             _wipe_bn(input, self.public.k)
             return False
         var blinding = _RsaBlinding(self.public)
@@ -1453,22 +1457,27 @@ struct RsaCrtPrivateKey:
             result[i] = sum.cast[DType.uint64]()
             carry = (sum >> 64).cast[DType.uint64]()
         result = blinding.unblind(result, self.public)
+        var sig_buf = Array[UInt8, 528](fill=0)
         for i in range(self.public.nb):
             var limb = result[(self.public.nb - 1 - i) >> 3]
-            signature[unsafe_offset=i] = UInt8((limb >> UInt64(8 * ((self.public.nb - 1 - i) & 7))) & 0xFF)
+            sig_buf[i] = UInt8((limb >> UInt64(8 * ((self.public.nb - 1 - i) & 7))) & 0xFF)
 
         var recovered = Array[UInt8, 528](fill=0)
         var valid = self.public._public_op(
-            Span[UInt8, ...](unsafe_ptr=signature, length=self.public.nb), recovered.unsafe_ptr()
+            Span[UInt8, ...](unsafe_ptr=sig_buf.unsafe_ptr(), length=self.public.nb),
+            recovered.unsafe_ptr(),
         )
         var diff = UInt8(0)
         for i in range(self.public.nb):
             diff |= recovered[i] ^ encoded[i]
         valid = valid and diff == 0
-        if not valid:
+        if valid:
             for i in range(self.public.nb):
-                signature.unsafe_store[volatile=True](i, UInt8(0))
+                signature[unsafe_offset=i] = sig_buf[i]
 
+        for i in range(self.public.nb):
+            sig_buf.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
+            recovered.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
         _wipe_bn(input, self.public.k)
         _wipe_bn(blinded, self.public.k)
         for i in range(self.public.nb):

@@ -6,7 +6,7 @@ from std.collections import Array
 from std.utils import StaticTuple
 from std.memory import Pointer
 from std.os import abort
-from .utils import u64_nonzero_choice, u64_zero_choice, volatile_wipe
+from .utils import ct_mask_u64, u64_nonzero_choice, u64_zero_choice, volatile_wipe
 from .pbkdf2 import RFC6979HMAC, HMACSHA256State, HMACSHA384State
 
 
@@ -110,7 +110,7 @@ def add_raw[N: Int](a: Limbs[N], b: Limbs[N]) -> Tuple[Limbs[N], UInt64]:
 
 @always_inline
 def select[N: Int](a: Limbs[N], b: Limbs[N], choice: UInt64) -> Limbs[N]:
-    var mask = UInt64(0) - choice
+    var mask = ct_mask_u64(choice)
     var out = Limbs[N].zero()
     comptime for i in range(N):
         out.limbs[i] = a.limbs[i] ^ (mask & (a.limbs[i] ^ b.limbs[i]))
@@ -123,6 +123,14 @@ def zero_choice[N: Int](x: Limbs[N]) -> UInt64:
     comptime for i in range(N):
         acc |= x.limbs[i]
     return u64_zero_choice(acc)
+
+
+@always_inline
+def is_valid_scalar_ct[N: Int](d: Limbs[N], n: Limbs[N]) -> Bool:
+    """Return True iff 1 <= d < n without secret-dependent early exits."""
+    var nonzero = zero_choice(d) ^ UInt64(1)
+    var _, lt = sub_raw(d, n)
+    return (nonzero & lt) == UInt64(1)
 
 
 @always_inline
@@ -257,8 +265,47 @@ def square_mod[N: Int, N0: UInt64](a: Limbs[N], p: Limbs[N], rr: Limbs[N]) -> Li
 
 @always_inline
 def mont_sqr[N: Int, N0: UInt64](a: Limbs[N], p: Limbs[N]) -> Limbs[N]:
-    """Square in Montgomery form."""
-    return mont_mul[N, N0](a, a, p)
+    """Square in Montgomery form using symmetric product scanning + Montgomery reduction."""
+    var t = Array[UInt64, 16](fill=0)
+    comptime for i in range(N - 1):
+        var ai = a.limbs[i]
+        var carry: UInt64 = 0
+        comptime for j in range(i + 1, N):
+            var prod = UInt128(ai) * UInt128(a.limbs[j]) + UInt128(t[i + j]) + UInt128(carry)
+            t[i + j] = UInt64(prod & _MASK64)
+            carry = UInt64(prod >> UInt128(64))
+        t[i + N] = carry
+    var top_bit: UInt64 = 0
+    comptime for i in range(1, 2 * N):
+        var w = t[i]
+        t[i] = (w << 1) | top_bit
+        top_bit = w >> 63
+    var dcarry: UInt64 = 0
+    comptime for i in range(N):
+        var sq = UInt128(a.limbs[i]) * UInt128(a.limbs[i])
+        var s0 = UInt128(t[2 * i]) + (sq & _MASK64) + UInt128(dcarry)
+        t[2 * i] = UInt64(s0 & _MASK64)
+        var s1 = UInt128(t[2 * i + 1]) + (sq >> UInt128(64)) + (s0 >> UInt128(64))
+        t[2 * i + 1] = UInt64(s1 & _MASK64)
+        dcarry = UInt64(s1 >> UInt128(64))
+    var extra: UInt64 = 0
+    comptime for i in range(N):
+        var m = t[i] * N0
+        var t0 = UInt128(t[i]) + UInt128(m) * UInt128(p.limbs[0])
+        var c = UInt64(t0 >> UInt128(64))
+        comptime for j in range(1, N):
+            var s = UInt128(m) * UInt128(p.limbs[j]) + UInt128(t[i + j]) + UInt128(c)
+            t[i + j] = UInt64(s & _MASK64)
+            c = UInt64(s >> UInt128(64))
+        var s_hi = UInt128(t[i + N]) + UInt128(c) + UInt128(extra)
+        t[i + N] = UInt64(s_hi & _MASK64)
+        extra = UInt64(s_hi >> UInt128(64))
+    var out = Limbs[N].zero()
+    comptime for i in range(N):
+        out.limbs[i] = t[i + N]
+    var d, borrow = sub_raw(out, p)
+    var take = (extra | (borrow ^ UInt64(1))) & UInt64(1)
+    return select(out, d, take)
 
 
 @always_inline
@@ -294,7 +341,7 @@ def mul_small_mod[N: Int](x: Limbs[N], c: UInt64, p: Limbs[N]) -> Limbs[N]:
     return out
 
 
-@always_inline
+@no_inline
 def jacobian_double_ct[N: Int, N0: UInt64](p: JacobianPoint[N], mod: Limbs[N], rr: Limbs[N]) -> JacobianPoint[N]:
     """Double a Jacobian point on a curve with a = -3."""
     var delta = mont_sqr[N, N0](p.z, mod)
@@ -578,7 +625,191 @@ def mod_inv_ct[N: Int, N0: UInt64](x: Limbs[N], m: Limbs[N], rr: Limbs[N], m_min
         var shift = UInt64((nibble_idx & 15) * 4)
         var digit = Int((m_minus2.limbs[limb_idx] >> shift) & UInt64(0xF))
         res = mont_mul[N, N0](res, powers[digit], m)
-    return from_mont[N, N0](res, m)
+    var result = from_mont[N, N0](res, m)
+    volatile_wipe(powers.unsafe_ptr().unsafe_bitcast[UInt64](), 16 * N)
+    volatile_wipe(Pointer(to=base).unsafe_bitcast[UInt64](), N)
+    volatile_wipe(Pointer(to=res).unsafe_bitcast[UInt64](), N)
+    return result
+
+
+@always_inline
+def _shr1[N: Int](x: Limbs[N], top_carry: UInt64 = 0) -> Limbs[N]:
+    var out = Limbs[N].zero()
+    comptime for i in range(N - 1):
+        out.limbs[i] = (x.limbs[i] >> 1) | (x.limbs[i + 1] << 63)
+    out.limbs[N - 1] = (x.limbs[N - 1] >> 1) | (top_carry << 63)
+    return out
+
+
+@always_inline
+def _is_one[N: Int](x: Limbs[N]) -> Bool:
+    if x.limbs[0] != 1:
+        return False
+    comptime for i in range(1, N):
+        if x.limbs[i] != 0:
+            return False
+    return True
+
+
+@no_inline
+def mod_inv_public[N: Int](x: Limbs[N], m: Limbs[N]) -> Limbs[N]:
+    """Compute x^-1 mod m via binary extended GCD for PUBLIC inputs only (m odd prime, 0 < x < m)."""
+    if x.is_zero():
+        return Limbs[N].zero()
+    var u = x
+    var v = m
+    var x1 = Limbs[N].zero()
+    x1.limbs[0] = 1
+    var x2 = Limbs[N].zero()
+    while not _is_one(u) and not _is_one(v):
+        if u.is_zero() or v.is_zero():
+            return Limbs[N].zero()
+        while (u.limbs[0] & 1) == 0:
+            u = _shr1(u)
+            if (x1.limbs[0] & 1) == 0:
+                x1 = _shr1(x1)
+            else:
+                var sum, c = add_raw(x1, m)
+                x1 = _shr1(sum, c)
+        while (v.limbs[0] & 1) == 0:
+            v = _shr1(v)
+            if (x2.limbs[0] & 1) == 0:
+                x2 = _shr1(x2)
+            else:
+                var sum, c = add_raw(x2, m)
+                x2 = _shr1(sum, c)
+        if cmp(u, v) >= 0:
+            u, _ = sub_raw(u, v)
+            x1 = sub_mod(x1, x2, m)
+        else:
+            v, _ = sub_raw(v, u)
+            x2 = sub_mod(x2, x1, m)
+    if _is_one(u):
+        return x1
+    return x2
+
+
+@no_inline
+def jacobian_add_affine_public[N: Int, N0: UInt64](
+    p: JacobianPoint[N], q: Point[N], mod: Limbs[N], rr: Limbs[N], one_mont: Limbs[N]
+) -> JacobianPoint[N]:
+    """Mixed Jacobian+affine addition for PUBLIC verification points."""
+    if p.z.is_zero():
+        return JacobianPoint[N](q.x, q.y, one_mont, False)
+    var z1z1 = mont_sqr[N, N0](p.z, mod)
+    var u2 = mont_mul[N, N0](q.x, z1z1, mod)
+    var s2 = mont_mul[N, N0](q.y, mont_mul[N, N0](p.z, z1z1, mod), mod)
+    var h = sub_mod(u2, p.x, mod)
+    var r = sub_mod(s2, p.y, mod)
+    if h.is_zero():
+        if r.is_zero():
+            return jacobian_double_ct[N, N0](p, mod, rr)
+        return jacobian_infinity(one_mont)
+    var z3 = mont_mul[N, N0](p.z, h, mod)
+    var i = mont_sqr[N, N0](h, mod)
+    var j = mont_mul[N, N0](h, i, mod)
+    var v = mont_mul[N, N0](p.x, i, mod)
+    var x3 = sub_mod(sub_mod(mont_sqr[N, N0](r, mod), j, mod), mul_small_mod(v, 2, mod), mod)
+    var y3 = sub_mod(mont_mul[N, N0](r, sub_mod(v, x3, mod), mod), mont_mul[N, N0](p.y, j, mod), mod)
+    return JacobianPoint[N](x3, y3, z3, False)
+
+
+@no_inline
+def scalar_mult_base_public[N: Int, N0: UInt64](
+    tptr: Pointer[UInt64, _], k: Limbs[N], mod: Limbs[N], rr: Limbs[N], one_mont: Limbs[N]
+) -> JacobianPoint[N]:
+    """Multiply fixed base by a PUBLIC scalar using direct comb table lookups."""
+    var acc = jacobian_infinity(one_mont)
+    for i in range(1, N * 16, 2):
+        var d = Int((k.limbs[i >> 4] >> UInt64(4 * (i & 15))) & UInt64(0xF))
+        if d != 0:
+            var base = ((i >> 1) * 15 + (d - 1)) * N * 2
+            var qx = Limbs[N].zero()
+            var qy = Limbs[N].zero()
+            comptime for limb in range(N):
+                qx.limbs[limb] = tptr[unsafe_offset=base + limb]
+                qy.limbs[limb] = tptr[unsafe_offset=base + N + limb]
+            acc = jacobian_add_affine_public[N, N0](acc, Point[N](qx, qy, False), mod, rr, one_mont)
+    comptime for _ in range(4):
+        acc = jacobian_double_ct[N, N0](acc, mod, rr)
+    for i in range(0, N * 16, 2):
+        var d = Int((k.limbs[i >> 4] >> UInt64(4 * (i & 15))) & UInt64(0xF))
+        if d != 0:
+            var base = ((i >> 1) * 15 + (d - 1)) * N * 2
+            var qx = Limbs[N].zero()
+            var qy = Limbs[N].zero()
+            comptime for limb in range(N):
+                qx.limbs[limb] = tptr[unsafe_offset=base + limb]
+                qy.limbs[limb] = tptr[unsafe_offset=base + N + limb]
+            acc = jacobian_add_affine_public[N, N0](acc, Point[N](qx, qy, False), mod, rr, one_mont)
+    return acc
+
+
+@no_inline
+def scalar_mult_public_wnaf[N: Int, N0: UInt64](
+    k: Limbs[N], p: Point[N], mod: Limbs[N], rr: Limbs[N], one_mont: Limbs[N]
+) -> JacobianPoint[N]:
+    """Multiply a variable base by a PUBLIC scalar using width-5 wNAF (8 odd multiples)."""
+    var pm = Point[N](to_mont[N, N0](p.x, rr, mod), to_mont[N, N0](p.y, rr, mod), False)
+    var p1 = JacobianPoint[N](pm.x, pm.y, one_mont, False)
+    var p2 = jacobian_double_ct[N, N0](p1, mod, rr)
+
+    # Precompute odd multiples 1P, 3P, 5P, ..., 15P and batch-normalize with one inversion.
+    var jac = Array[JacobianPoint[N], 8](fill=JacobianPoint[N]())
+    jac[0] = p1
+    for i in range(1, 8):
+        jac[i] = jacobian_add[N, N0](jac[i - 1], p2, mod, rr, one_mont)
+    var prefix = Array[Limbs[N], 8](fill=Limbs[N].zero())
+    prefix[0] = jac[0].z
+    for i in range(1, 8):
+        prefix[i] = mont_mul[N, N0](prefix[i - 1], jac[i].z, mod)
+    var inv_acc = inv_p[N, N0](prefix[7], mod, rr)
+    var tx = Array[Limbs[N], 8](fill=Limbs[N].zero())
+    var ty = Array[Limbs[N], 8](fill=Limbs[N].zero())
+    for jj in range(8):
+        var j = 7 - jj
+        var zinv = inv_acc
+        if j > 0:
+            zinv = mont_mul[N, N0](inv_acc, prefix[j - 1], mod)
+            inv_acc = mont_mul[N, N0](inv_acc, jac[j].z, mod)
+        var zinv2 = mont_sqr[N, N0](zinv, mod)
+        tx[j] = mont_mul[N, N0](jac[j].x, zinv2, mod)
+        ty[j] = mont_mul[N, N0](jac[j].y, mont_mul[N, N0](zinv2, zinv, mod), mod)
+
+    # Compute width-5 wNAF digits in [-15, 15] odd.
+    var naf = Array[Int8, N * 64 + 1](fill=0)
+    var rem = k
+    var top = 0
+    for bit_i in range(N * 64 + 1):
+        if rem.is_zero():
+            break
+        if (rem.limbs[0] & 1) != 0:
+            var d = Int(rem.limbs[0] & 31)
+            if d >= 16:
+                d -= 32
+            naf[bit_i] = Int8(d)
+            if d > 0:
+                rem.limbs[0] -= UInt64(d)
+            else:
+                var add_val = Limbs[N].zero()
+                add_val.limbs[0] = UInt64(-d)
+                rem, _ = add_raw(rem, add_val)
+            top = bit_i
+        rem = _shr1(rem)
+
+    var acc = jacobian_infinity(one_mont)
+    for bit_i in range(top, -1, -1):
+        if not acc.z.is_zero():
+            acc = jacobian_double_ct[N, N0](acc, mod, rr)
+        var d = Int(naf[bit_i])
+        if d > 0:
+            var idx = (d - 1) >> 1
+            acc = jacobian_add_affine_public[N, N0](acc, Point[N](tx[idx], ty[idx], False), mod, rr, one_mont)
+        elif d < 0:
+            var idx = (-d - 1) >> 1
+            var ny = sub_mod(Limbs[N].zero(), ty[idx], mod)
+            acc = jacobian_add_affine_public[N, N0](acc, Point[N](tx[idx], ny, False), mod, rr, one_mont)
+    return acc
 
 
 @always_inline
@@ -612,15 +843,13 @@ def base_table_entry[N: Int](tptr: Pointer[UInt64, _], j: Int, d: UInt64) -> Poi
     var qx = Limbs[N].zero()
     var qy = Limbs[N].zero()
     for t in range(1, 16):
-        var match_choice = u64_zero_choice(UInt64(t) ^ d)
+        var mask = ct_mask_u64(u64_zero_choice(UInt64(t) ^ d))
         var base = (j * 15 + (t - 1)) * N * 2
-        var ex = Limbs[N].zero()
-        var ey = Limbs[N].zero()
-        for i in range(N):
-            ex.limbs[i] = tptr[unsafe_offset=base + i]
-            ey.limbs[i] = tptr[unsafe_offset=base + N + i]
-        qx = select(qx, ex, match_choice)
-        qy = select(qy, ey, match_choice)
+        comptime for i in range(N):
+            var ex = tptr[unsafe_offset=base + i]
+            var ey = tptr[unsafe_offset=base + N + i]
+            qx.limbs[i] ^= mask & (qx.limbs[i] ^ ex)
+            qy.limbs[i] ^= mask & (qy.limbs[i] ^ ey)
     return Point[N](qx, qy, False)
 
 
@@ -716,7 +945,7 @@ def _rfc6979_impl[N: Int, H: RFC6979HMAC & Deinitable](
             v[i] = next_v[i]
             next_v.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
         var candidate = from_be[N](Span[UInt8, ...](v))
-        if not candidate.is_zero() and cmp(candidate, n) < 0:
+        if is_valid_scalar_ct(candidate, n):
             if accepted == skip:
                 volatile_wipe(k.unsafe_ptr(), N * 8)
                 volatile_wipe(v.unsafe_ptr(), N * 8)
@@ -756,7 +985,7 @@ def rfc6979[N: Int](private_key: Span[UInt8, ...], digest: Span[UInt8, ...], ski
         return _rfc6979_impl[N, HMACSHA384State](private_key, digest, skip, n)
 
 
-@always_inline
+@no_inline
 def jacobian_add_affine_non_equal_ct[N: Int, N0: UInt64](p: JacobianPoint[N], q: Point[N], mod: Limbs[N], rr: Limbs[N], one_mont: Limbs[N]
 ) -> JacobianPoint[N]:
     var z1z1 = mont_sqr[N, N0](p.z, mod)

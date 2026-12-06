@@ -4,7 +4,7 @@ from std.bit import rotate_bits_left
 from std.builtin.dtype import DType
 from std.simd import SIMD
 from std.collections import List
-from std.memory import Pointer, stack_allocation, unsafe_memcpy, unsafe_memset_zero
+from std.memory import Pointer, unsafe_memcpy, unsafe_memset_zero
 from std.os import abort
 from std.sys import llvm_intrinsic, CompilationTarget, simd_width_of
 from std.utils import StaticTuple
@@ -189,99 +189,133 @@ def keccak_f1600(state: Pointer[mut=True, UInt64, _, address_space=_]):
     _keccak_f1600_scalar(state)
 
 
-@always_inline
-def _keccak_round(
-    src: Pointer[mut=True, UInt64, _, address_space=_],
-    dst: Pointer[mut=True, UInt64, _, address_space=_],
-    rc: UInt64,
-):
-    var c0 = (
-        src[unsafe_offset=0] ^ src[unsafe_offset=5] ^ src[unsafe_offset=10]
-        ^ src[unsafe_offset=15] ^ src[unsafe_offset=20]
-    )
-    var c1 = (
-        src[unsafe_offset=1] ^ src[unsafe_offset=6] ^ src[unsafe_offset=11]
-        ^ src[unsafe_offset=16] ^ src[unsafe_offset=21]
-    )
-    var c2 = (
-        src[unsafe_offset=2] ^ src[unsafe_offset=7] ^ src[unsafe_offset=12]
-        ^ src[unsafe_offset=17] ^ src[unsafe_offset=22]
-    )
-    var c3 = (
-        src[unsafe_offset=3] ^ src[unsafe_offset=8] ^ src[unsafe_offset=13]
-        ^ src[unsafe_offset=18] ^ src[unsafe_offset=23]
-    )
-    var c4 = (
-        src[unsafe_offset=4] ^ src[unsafe_offset=9] ^ src[unsafe_offset=14]
-        ^ src[unsafe_offset=19] ^ src[unsafe_offset=24]
-    )
-    var d0 = c4 ^ rotl64[1](c1)
-    var d1 = c0 ^ rotl64[1](c2)
-    var d2 = c1 ^ rotl64[1](c3)
-    var d3 = c2 ^ rotl64[1](c4)
-    var d4 = c3 ^ rotl64[1](c0)
-
-    var b0 = src[unsafe_offset=0] ^ d0
-    var b1 = rotl64[44](src[unsafe_offset=6] ^ d1)
-    var b2 = rotl64[43](src[unsafe_offset=12] ^ d2)
-    var b3 = rotl64[21](src[unsafe_offset=18] ^ d3)
-    var b4 = rotl64[14](src[unsafe_offset=24] ^ d4)
-    dst[unsafe_offset=0] = b0 ^ (~b1 & b2) ^ rc
-    dst[unsafe_offset=1] = b1 ^ (~b2 & b3)
-    dst[unsafe_offset=2] = b2 ^ (~b3 & b4)
-    dst[unsafe_offset=3] = b3 ^ (~b4 & b0)
-    dst[unsafe_offset=4] = b4 ^ (~b0 & b1)
-
-    b0 = rotl64[28](src[unsafe_offset=3] ^ d3)
-    b1 = rotl64[20](src[unsafe_offset=9] ^ d4)
-    b2 = rotl64[3](src[unsafe_offset=10] ^ d0)
-    b3 = rotl64[45](src[unsafe_offset=16] ^ d1)
-    b4 = rotl64[61](src[unsafe_offset=22] ^ d2)
-    dst[unsafe_offset=5] = b0 ^ (~b1 & b2)
-    dst[unsafe_offset=6] = b1 ^ (~b2 & b3)
-    dst[unsafe_offset=7] = b2 ^ (~b3 & b4)
-    dst[unsafe_offset=8] = b3 ^ (~b4 & b0)
-    dst[unsafe_offset=9] = b4 ^ (~b0 & b1)
-
-    b0 = rotl64[1](src[unsafe_offset=1] ^ d1)
-    b1 = rotl64[6](src[unsafe_offset=7] ^ d2)
-    b2 = rotl64[25](src[unsafe_offset=13] ^ d3)
-    b3 = rotl64[8](src[unsafe_offset=19] ^ d4)
-    b4 = rotl64[18](src[unsafe_offset=20] ^ d0)
-    dst[unsafe_offset=10] = b0 ^ (~b1 & b2)
-    dst[unsafe_offset=11] = b1 ^ (~b2 & b3)
-    dst[unsafe_offset=12] = b2 ^ (~b3 & b4)
-    dst[unsafe_offset=13] = b3 ^ (~b4 & b0)
-    dst[unsafe_offset=14] = b4 ^ (~b0 & b1)
-
-    b0 = rotl64[27](src[unsafe_offset=4] ^ d4)
-    b1 = rotl64[36](src[unsafe_offset=5] ^ d0)
-    b2 = rotl64[10](src[unsafe_offset=11] ^ d1)
-    b3 = rotl64[15](src[unsafe_offset=17] ^ d2)
-    b4 = rotl64[56](src[unsafe_offset=23] ^ d3)
-    dst[unsafe_offset=15] = b0 ^ (~b1 & b2)
-    dst[unsafe_offset=16] = b1 ^ (~b2 & b3)
-    dst[unsafe_offset=17] = b2 ^ (~b3 & b4)
-    dst[unsafe_offset=18] = b3 ^ (~b4 & b0)
-    dst[unsafe_offset=19] = b4 ^ (~b0 & b1)
-
-    b0 = rotl64[62](src[unsafe_offset=2] ^ d2)
-    b1 = rotl64[55](src[unsafe_offset=8] ^ d3)
-    b2 = rotl64[39](src[unsafe_offset=14] ^ d4)
-    b3 = rotl64[41](src[unsafe_offset=15] ^ d0)
-    b4 = rotl64[2](src[unsafe_offset=21] ^ d1)
-    dst[unsafe_offset=20] = b0 ^ (~b1 & b2)
-    dst[unsafe_offset=21] = b1 ^ (~b2 & b3)
-    dst[unsafe_offset=22] = b2 ^ (~b3 & b4)
-    dst[unsafe_offset=23] = b3 ^ (~b4 & b0)
-    dst[unsafe_offset=24] = b4 ^ (~b0 & b1)
-
-
+@no_inline
 def _keccak_f1600_scalar(state: Pointer[mut=True, UInt64, _, address_space=_]):
-    var scratch = stack_allocation[25, UInt64]()
-    for pair in range(12):
-        _keccak_round(state, scratch, KECCAK_RC[pair * 2])
-        _keccak_round(scratch, state, KECCAK_RC[pair * 2 + 1])
+    var a0 = state[unsafe_offset=0]
+    var a1 = state[unsafe_offset=1]
+    var a2 = state[unsafe_offset=2]
+    var a3 = state[unsafe_offset=3]
+    var a4 = state[unsafe_offset=4]
+    var a5 = state[unsafe_offset=5]
+    var a6 = state[unsafe_offset=6]
+    var a7 = state[unsafe_offset=7]
+    var a8 = state[unsafe_offset=8]
+    var a9 = state[unsafe_offset=9]
+    var a10 = state[unsafe_offset=10]
+    var a11 = state[unsafe_offset=11]
+    var a12 = state[unsafe_offset=12]
+    var a13 = state[unsafe_offset=13]
+    var a14 = state[unsafe_offset=14]
+    var a15 = state[unsafe_offset=15]
+    var a16 = state[unsafe_offset=16]
+    var a17 = state[unsafe_offset=17]
+    var a18 = state[unsafe_offset=18]
+    var a19 = state[unsafe_offset=19]
+    var a20 = state[unsafe_offset=20]
+    var a21 = state[unsafe_offset=21]
+    var a22 = state[unsafe_offset=22]
+    var a23 = state[unsafe_offset=23]
+    var a24 = state[unsafe_offset=24]
+
+    for round in range(24):
+        var c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20
+        var c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21
+        var c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22
+        var c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23
+        var c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24
+
+        var d0 = c4 ^ rotl64[1](c1)
+        var d1 = c0 ^ rotl64[1](c2)
+        var d2 = c1 ^ rotl64[1](c3)
+        var d3 = c2 ^ rotl64[1](c4)
+        var d4 = c3 ^ rotl64[1](c0)
+
+        var b0 = a0 ^ d0
+        var b1 = rotl64[44](a6 ^ d1)
+        var b2 = rotl64[43](a12 ^ d2)
+        var b3 = rotl64[21](a18 ^ d3)
+        var b4 = rotl64[14](a24 ^ d4)
+        var n0 = b0 ^ (~b1 & b2) ^ KECCAK_RC[round]
+        var n1 = b1 ^ (~b2 & b3)
+        var n2 = b2 ^ (~b3 & b4)
+        var n3 = b3 ^ (~b4 & b0)
+        var n4 = b4 ^ (~b0 & b1)
+
+        b0 = rotl64[28](a3 ^ d3)
+        b1 = rotl64[20](a9 ^ d4)
+        b2 = rotl64[3](a10 ^ d0)
+        b3 = rotl64[45](a16 ^ d1)
+        b4 = rotl64[61](a22 ^ d2)
+        var n5 = b0 ^ (~b1 & b2)
+        var n6 = b1 ^ (~b2 & b3)
+        var n7 = b2 ^ (~b3 & b4)
+        var n8 = b3 ^ (~b4 & b0)
+        var n9 = b4 ^ (~b0 & b1)
+
+        b0 = rotl64[1](a1 ^ d1)
+        b1 = rotl64[6](a7 ^ d2)
+        b2 = rotl64[25](a13 ^ d3)
+        b3 = rotl64[8](a19 ^ d4)
+        b4 = rotl64[18](a20 ^ d0)
+        var n10 = b0 ^ (~b1 & b2)
+        var n11 = b1 ^ (~b2 & b3)
+        var n12 = b2 ^ (~b3 & b4)
+        var n13 = b3 ^ (~b4 & b0)
+        var n14 = b4 ^ (~b0 & b1)
+
+        b0 = rotl64[27](a4 ^ d4)
+        b1 = rotl64[36](a5 ^ d0)
+        b2 = rotl64[10](a11 ^ d1)
+        b3 = rotl64[15](a17 ^ d2)
+        b4 = rotl64[56](a23 ^ d3)
+        var n15 = b0 ^ (~b1 & b2)
+        var n16 = b1 ^ (~b2 & b3)
+        var n17 = b2 ^ (~b3 & b4)
+        var n18 = b3 ^ (~b4 & b0)
+        var n19 = b4 ^ (~b0 & b1)
+
+        b0 = rotl64[62](a2 ^ d2)
+        b1 = rotl64[55](a8 ^ d3)
+        b2 = rotl64[39](a14 ^ d4)
+        b3 = rotl64[41](a15 ^ d0)
+        b4 = rotl64[2](a21 ^ d1)
+        var n20 = b0 ^ (~b1 & b2)
+        var n21 = b1 ^ (~b2 & b3)
+        var n22 = b2 ^ (~b3 & b4)
+        var n23 = b3 ^ (~b4 & b0)
+        var n24 = b4 ^ (~b0 & b1)
+
+        a0 = n0; a1 = n1; a2 = n2; a3 = n3; a4 = n4
+        a5 = n5; a6 = n6; a7 = n7; a8 = n8; a9 = n9
+        a10 = n10; a11 = n11; a12 = n12; a13 = n13; a14 = n14
+        a15 = n15; a16 = n16; a17 = n17; a18 = n18; a19 = n19
+        a20 = n20; a21 = n21; a22 = n22; a23 = n23; a24 = n24
+
+    state[unsafe_offset=0] = a0
+    state[unsafe_offset=1] = a1
+    state[unsafe_offset=2] = a2
+    state[unsafe_offset=3] = a3
+    state[unsafe_offset=4] = a4
+    state[unsafe_offset=5] = a5
+    state[unsafe_offset=6] = a6
+    state[unsafe_offset=7] = a7
+    state[unsafe_offset=8] = a8
+    state[unsafe_offset=9] = a9
+    state[unsafe_offset=10] = a10
+    state[unsafe_offset=11] = a11
+    state[unsafe_offset=12] = a12
+    state[unsafe_offset=13] = a13
+    state[unsafe_offset=14] = a14
+    state[unsafe_offset=15] = a15
+    state[unsafe_offset=16] = a16
+    state[unsafe_offset=17] = a17
+    state[unsafe_offset=18] = a18
+    state[unsafe_offset=19] = a19
+    state[unsafe_offset=20] = a20
+    state[unsafe_offset=21] = a21
+    state[unsafe_offset=22] = a22
+    state[unsafe_offset=23] = a23
+    state[unsafe_offset=24] = a24
 
 
 struct SHA3Context:
@@ -290,6 +324,7 @@ struct SHA3Context:
     var rate_bytes: Int
     var buffer: StackBuffer[UInt8, 168]
     var buffer_len: Int
+    var finalized: Bool
 
     def __init__(out self, rate_bits: Int):
         if not (0 < rate_bits <= 1344 and rate_bits % 64 == 0):
@@ -300,12 +335,14 @@ struct SHA3Context:
         self.rate_bytes = rate_bits // 8
         self.buffer = StackBuffer[UInt8, 168](fill=0)
         self.buffer_len = 0
+        self.finalized = False
 
     def __init__(out self, *, deinit move: Self):
         self.state = move.state^
         self.rate_bytes = move.rate_bytes
         self.buffer = move.buffer^
         self.buffer_len = move.buffer_len
+        self.finalized = move.finalized
 
     def __deinit__(deinit self):
         comptime W64 = simd_width_of[DType.uint64]()
@@ -335,15 +372,24 @@ struct SHA3Context:
 @always_inline
 def sha3_absorb_block(state: Pointer[mut=True, UInt64, _, address_space=_], block: Pointer[mut=False, UInt8, _, address_space=_], rate_bytes: Int
 ):
+    comptime W64 = simd_width_of[DType.uint64]()
     var full_lanes = rate_bytes // 8
-    for i in range(full_lanes):
-        state[unsafe_offset=i] ^= (
-            block.unsafe_offset(i * 8).unsafe_bitcast[UInt64]().unsafe_load[width=1, alignment=1]()
-        )
+    var blk64 = block.unsafe_bitcast[UInt64]()
+    var i = 0
+    while i + W64 <= full_lanes:
+        var s = state.unsafe_load[width=W64](i)
+        var b = blk64.unsafe_load[width=W64, alignment=1](i)
+        state.unsafe_store[width=W64](i, s ^ b)
+        i += W64
+    while i < full_lanes:
+        state[unsafe_offset=i] ^= blk64.unsafe_load[width=1, alignment=1](i)
+        i += 1
     keccak_f1600(state)
 
 
 def sha3_update(mut ctx: SHA3Context, data: Span[UInt8, ...]):
+    if ctx.finalized:
+        abort("SHA-3 context cannot be updated after finalization")
     var i = 0
     var total_len = len(data)
 
@@ -373,8 +419,11 @@ def sha3_update(mut ctx: SHA3Context, data: Span[UInt8, ...]):
 
 
 def sha3_final(mut ctx: SHA3Context, output_len_bytes: Int) -> List[UInt8]:
+    if ctx.finalized:
+        abort("SHA-3 context has already been finalized")
     if output_len_bytes < 0:
         abort("SHA-3 output length cannot be negative")
+    ctx.finalized = True
     ctx.buffer[ctx.buffer_len] = 0x06
     ctx.buffer_len += 1
 
@@ -386,9 +435,7 @@ def sha3_final(mut ctx: SHA3Context, output_len_bytes: Int) -> List[UInt8]:
     ctx.buffer[ctx.rate_bytes - 1] |= 0x80
     sha3_absorb_block(ctx.state.ptr(), ctx.buffer.ptr(), ctx.rate_bytes)
 
-    var output = List[UInt8](capacity=output_len_bytes)
-    for _ in range(output_len_bytes):
-        output.append(0)
+    var output = List[UInt8](unsafe_uninit_length=output_len_bytes)
 
     var offset = 0
     while offset < output_len_bytes:
@@ -412,8 +459,11 @@ def sha3_final(mut ctx: SHA3Context, output_len_bytes: Int) -> List[UInt8]:
 @always_inline
 def sha3_final_into(mut ctx: SHA3Context, mut output: StackBuffer[UInt8, ...], output_len_bytes: Int
 ):
+    if ctx.finalized:
+        abort("SHA-3 context has already been finalized")
     if output_len_bytes < 0 or output_len_bytes > output.capacity():
         abort("SHA-3 output length exceeds destination capacity")
+    ctx.finalized = True
     output.clear()
     ctx.buffer[ctx.buffer_len] = 0x06
     ctx.buffer_len += 1
@@ -519,6 +569,9 @@ def sha3_512_hash_string(s: String) -> String:
 
 @always_inline
 def shake_finalize(mut ctx: SHA3Context):
+    if ctx.finalized:
+        abort("SHAKE context has already been finalized")
+    ctx.finalized = True
     ctx.buffer[ctx.buffer_len] = 0x1F
     ctx.buffer_len += 1
 
@@ -534,6 +587,8 @@ def shake_finalize(mut ctx: SHA3Context):
 
 @always_inline
 def shake_squeeze_prefix_into(mut ctx: SHA3Context, mut output: StackBuffer[UInt8, ...], output_len: Int):
+    if not ctx.finalized:
+        abort("SHAKE context must be finalized before squeezing")
     if output_len < 0 or output_len > output.capacity():
         abort("SHAKE output length exceeds destination capacity")
     output.clear()
@@ -558,6 +613,8 @@ def shake_squeeze_prefix_into(mut ctx: SHA3Context, mut output: StackBuffer[UInt
 
 @always_inline
 def shake_advance(mut ctx: SHA3Context):
+    if not ctx.finalized:
+        abort("SHAKE context must be finalized before advancing")
     keccak_f1600(ctx.state.ptr())
 
 
@@ -567,9 +624,7 @@ def shake_final(mut ctx: SHA3Context, output_len: Int) -> List[UInt8]:
         abort("SHAKE output length cannot be negative")
     shake_finalize(ctx)
 
-    var output = List[UInt8](capacity=output_len)
-    for _ in range(output_len):
-        output.append(0)
+    var output = List[UInt8](unsafe_uninit_length=output_len)
 
     var offset = 0
     while offset < output_len:

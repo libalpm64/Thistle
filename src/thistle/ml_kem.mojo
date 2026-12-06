@@ -289,15 +289,16 @@ def ntt(mut r: Array[Int16, N]):
             comptime start = block * 2 * l
             comptime zeta_idx = (1 << stage) + block
             var zeta = _zeta(zeta_idx)
-            comptime if l >= W:
-                def ntt_chunk[w: Int](off: Int) {ptr, zeta}:
-                    var lo = ptr.unsafe_load[width=w](start + off)
-                    var hi = ptr.unsafe_load[width=w](start + l + off)
-                    var t = fqmul_simd(SIMD[DType.int16, w](zeta), hi)
-                    ptr.unsafe_store[width=w](start + l + off, lo - t)
-                    ptr.unsafe_store[width=w](start + off, lo + t)
-
-                vectorize[W, size=l](ntt_chunk)
+            comptime if l >= 4:
+                comptime vw = W if l >= W else l
+                var off = 0
+                while off < l:
+                    var lo = ptr.unsafe_load[width=vw](start + off)
+                    var hi = ptr.unsafe_load[width=vw](start + l + off)
+                    var t = fqmul_simd(SIMD[DType.int16, vw](zeta), hi)
+                    ptr.unsafe_store[width=vw](start + l + off, lo - t)
+                    ptr.unsafe_store[width=vw](start + off, lo + t)
+                    off += vw
             else:
                 comptime for off in range(l):
                     comptime j = start + off
@@ -319,14 +320,15 @@ def invntt(mut r: Array[Int16, N]):
             comptime start = block * 2 * l
             comptime zeta_idx = (128 >> stage) - 1 - block
             var zeta = _zeta(zeta_idx)
-            comptime if l >= W:
-                def invntt_chunk[w: Int](off: Int) {ptr, zeta}:
-                    var lo = ptr.unsafe_load[width=w](start + off)
-                    var hi = ptr.unsafe_load[width=w](start + l + off)
-                    ptr.unsafe_store[width=w](start + off, barrett_reduce_simd(lo + hi))
-                    ptr.unsafe_store[width=w](start + l + off, fqmul_simd(SIMD[DType.int16, w](zeta), hi - lo))
-
-                vectorize[W, size=l](invntt_chunk)
+            comptime if l >= 4:
+                comptime vw = W if l >= W else l
+                var off = 0
+                while off < l:
+                    var lo = ptr.unsafe_load[width=vw](start + off)
+                    var hi = ptr.unsafe_load[width=vw](start + l + off)
+                    ptr.unsafe_store[width=vw](start + off, barrett_reduce_simd(lo + hi))
+                    ptr.unsafe_store[width=vw](start + l + off, fqmul_simd(SIMD[DType.int16, vw](zeta), hi - lo))
+                    off += vw
             else:
                 comptime for off in range(l):
                     comptime j = start + off
@@ -335,12 +337,11 @@ def invntt(mut r: Array[Int16, N]):
                     r[j + l] = r[j + l] - t
                     r[j + l] = fqmul(zeta, r[j + l])
 
-    def final_mul_chunk[w: Int](i: Int) {ptr}:
-        var a = ptr.unsafe_load[width=w](i)
-        var f = SIMD[DType.int16, w](F)
-        ptr.unsafe_store[width=w](i, fqmul_simd(a, f))
-
-    vectorize[W, size=N](final_mul_chunk)
+    var fi = 0
+    while fi < N:
+        var a = ptr.unsafe_load[width=W](fi)
+        ptr.unsafe_store[width=W](fi, fqmul_simd(a, SIMD[DType.int16, W](F)))
+        fi += W
 
 
 @always_inline
@@ -355,16 +356,11 @@ def base_case_multiply(a0: Int16, a1: Int16, b0: Int16, b1: Int16, zeta: Int16) 
 
 def poly_reduce(mut r: Poly):
     comptime W = simd_width_of[DType.int16]()
-    var ptr = r.coeffs.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
-
-    def reduce_chunk[w: Int](i: Int) {ptr}:
-        var a = ptr.unsafe_load[width=w](i)
-        var v = SIMD[DType.int16, w](Int16(((1 << 26) + Q // 2) // Q))
-        var qv = SIMD[DType.int16, w](Int16(Q))
-        var t = ((a.cast[DType.int32]() * v.cast[DType.int32]() + (1 << 25)) >> 26).cast[DType.int16]()
-        ptr.unsafe_store[width=w](i, a - t * qv)
-
-    vectorize[W, size=N](reduce_chunk)
+    var ptr = r.coeffs.unsafe_ptr()
+    var i = 0
+    while i < N:
+        ptr.unsafe_store[width=W](i, barrett_reduce_simd(ptr.unsafe_load[width=W](i)))
+        i += W
 
 
 def poly_ntt(mut r: Poly):
@@ -377,54 +373,59 @@ def poly_invntt_tomont(mut r: Poly):
 
 
 def poly_basemul_montgomery(mut r: Poly, ref a: Poly, ref b: Poly):
-    comptime for i in range(N // 4):
-        comptime j = 4 * i
-        var zeta = _zeta(64 + i)
-        var p0 = base_case_multiply(a.coeffs[j], a.coeffs[j + 1], b.coeffs[j], b.coeffs[j + 1], zeta)
-        r.coeffs[j] = p0[0]
-        r.coeffs[j + 1] = p0[1]
-        var p1 = base_case_multiply(a.coeffs[j + 2], a.coeffs[j + 3], b.coeffs[j + 2], b.coeffs[j + 3], -zeta)
-        r.coeffs[j + 2] = p1[0]
-        r.coeffs[j + 3] = p1[1]
+    var rp = r.coeffs.unsafe_ptr()
+    var ap = a.coeffs.unsafe_ptr()
+    var bp = b.coeffs.unsafe_ptr()
+    for i in range(0, N // 4, 4):
+        var j = 4 * i
+        var av = ap.unsafe_load[width=16](j)
+        var bv = bp.unsafe_load[width=16](j)
+        var a_parts = av.deinterleave()
+        var b_parts = bv.deinterleave()
+        var a0 = a_parts[0]
+        var a1 = a_parts[1]
+        var b0 = b_parts[0]
+        var b1 = b_parts[1]
+        var z0 = _zeta(64 + i)
+        var z1 = _zeta(65 + i)
+        var z2 = _zeta(66 + i)
+        var z3 = _zeta(67 + i)
+        var zv = SIMD[DType.int16, 8](z0, -z0, z1, -z1, z2, -z2, z3, -z3)
+        var r0 = fqmul_simd[8](fqmul_simd[8](a1, b1), zv) + fqmul_simd[8](a0, b0)
+        var r1 = fqmul_simd[8](a0, b1) + fqmul_simd[8](a1, b0)
+        rp.unsafe_store[width=16](j, r0.interleave(r1))
 
 
 def poly_tomont(mut r: Poly):
     comptime F: Int16 = Int16((1 << 32) % Q)
     comptime W = simd_width_of[DType.int16]()
-    var ptr = r.coeffs.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
-
-    def tomont_chunk[w: Int](i: Int) {ptr}:
-        var a = ptr.unsafe_load[width=w](i)
-        var f = SIMD[DType.int16, w](F)
-        ptr.unsafe_store[width=w](i, montgomery_reduce_simd(a.cast[DType.int32]() * f.cast[DType.int32]()))
-
-    vectorize[W, size=N](tomont_chunk)
+    var ptr = r.coeffs.unsafe_ptr()
+    var fv = SIMD[DType.int16, W](F)
+    var i = 0
+    while i < N:
+        var a = ptr.unsafe_load[width=W](i)
+        ptr.unsafe_store[width=W](i, fqmul_simd(a, fv))
+        i += W
 
 
 def poly_add_inplace(mut r: Poly, ref b: Poly):
     comptime W = simd_width_of[DType.int16]()
-    var rp = r.coeffs.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+    var rp = r.coeffs.unsafe_ptr()
     var bp = b.coeffs.unsafe_ptr()
-        .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin]()
-
-    def add_inplace_chunk[w: Int](i: Int) {rp, bp}:
-        rp.unsafe_store[width=w](i, rp.unsafe_load[width=w](i) + bp.unsafe_load[width=w](i))
-
-    vectorize[W, size=N](add_inplace_chunk)
+    var i = 0
+    while i < N:
+        rp.unsafe_store[width=W](i, rp.unsafe_load[width=W](i) + bp.unsafe_load[width=W](i))
+        i += W
 
 
 def poly_sub_from(mut r: Poly, ref a: Poly):
     comptime W = simd_width_of[DType.int16]()
-    var rp = r.coeffs.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+    var rp = r.coeffs.unsafe_ptr()
     var ap = a.coeffs.unsafe_ptr()
-        .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin]()
-
-    def sub_from_chunk[w: Int](i: Int) {rp, ap}:
-        rp.unsafe_store[width=w](i, ap.unsafe_load[width=w](i) - rp.unsafe_load[width=w](i))
-
-    vectorize[W, size=N](sub_from_chunk)
+    var i = 0
+    while i < N:
+        rp.unsafe_store[width=W](i, ap.unsafe_load[width=W](i) - rp.unsafe_load[width=W](i))
+        i += W
 
 
 @always_inline
@@ -976,12 +977,12 @@ def sample_ntt_into(mut out: Poly, seed: Span[UInt8, ...], x: UInt8, y: UInt8) r
     shake_finalize(ctx)
 
     var block = StackBuffer[UInt8, 504]()
-    var ctr = 0
+    shake_squeeze_prefix_into(ctx, block, 504)
+    var ctr = rej_uniform(out, 0, block.as_span())
     while ctr < N:
-        shake_squeeze_prefix_into(ctx, block, 504)
-        ctr += rej_uniform(out, ctr, Span[UInt8, ...](unsafe_ptr=block.ptr(), length=block.len()))
-        if ctr < N:
-            shake_advance(ctx)
+        shake_advance(ctx)
+        shake_squeeze_prefix_into(ctx, block, 168)
+        ctr += rej_uniform(out, ctr, block.as_span())
 
 
 def poly_getnoise_eta1_512(mut r: Poly, seed: Span[UInt8, ...], iv: UInt8) raises:
@@ -1136,49 +1137,55 @@ def k_pke_keygen(mut ek: KPKEEncryptionKey, mut dk: KPKEDecapsulationKey, d: Spa
         raise Error("ML-KEM invalid k")
 
     var g_input = StackBuffer[UInt8, SYMBYTES + 1]()
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(d[i])
-    g_input.push_unchecked(UInt8(k))
     var g = StackBuffer[UInt8, 2 * SYMBYTES]()
-    hash_g_into(g, Span[UInt8, ...](unsafe_ptr=g_input.ptr(), length=g_input.len()))
-    var rho = Span[UInt8, ...](unsafe_ptr=g.ptr(), length=SYMBYTES)
-    var sigma = Span[UInt8, ...](unsafe_ptr=g.ptr().unsafe_offset(SYMBYTES), length=SYMBYTES)
-
-    var a = Array[Polyvec, K_MAX](fill=Polyvec())
-    gen_matrix(a, Span[UInt8, ...](rho), False, k)
-
-    var nonce = UInt8(0)
-    for i in range(k):
-        if k == K_512:
-            poly_getnoise_eta1_512(dk.pv.vec[i], Span[UInt8, ...](sigma), nonce)
-        else:
-            poly_getnoise_eta1(dk.pv.vec[i], Span[UInt8, ...](sigma), nonce)
-        nonce += 1
-
     var e = Polyvec()
-    for i in range(k):
-        if k == K_512:
-            poly_getnoise_eta1_512(e.vec[i], Span[UInt8, ...](sigma), nonce)
-        else:
-            poly_getnoise_eta1(e.vec[i], Span[UInt8, ...](sigma), nonce)
-        nonce += 1
+    try:
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(d[i])
+        g_input.push_unchecked(UInt8(k))
+        hash_g_into(g, g_input.as_span())
+        var g_span = g.as_span()
+        var rho = g_span[0:SYMBYTES]
+        var sigma = g_span[SYMBYTES : 2 * SYMBYTES]
 
-    polyvec_ntt(dk.pv, k)
-    polyvec_ntt(e, k)
+        var a = Array[Polyvec, K_MAX](fill=Polyvec())
+        gen_matrix(a, rho, False, k)
 
-    for i in range(k):
-        polyvec_basemul_acc_montgomery(ek.pv.vec[i], a[i], dk.pv, k)
-        poly_tomont(ek.pv.vec[i])
+        var nonce = UInt8(0)
+        for i in range(k):
+            if k == K_512:
+                poly_getnoise_eta1_512(dk.pv.vec[i], sigma, nonce)
+            else:
+                poly_getnoise_eta1(dk.pv.vec[i], sigma, nonce)
+            nonce += 1
 
-    for i in range(k):
-        poly_add_inplace(ek.pv.vec[i], e.vec[i])
-    polyvec_reduce(ek.pv, k)
+        for i in range(k):
+            if k == K_512:
+                poly_getnoise_eta1_512(e.vec[i], sigma, nonce)
+            else:
+                poly_getnoise_eta1(e.vec[i], sigma, nonce)
+            nonce += 1
 
-    for i in range(SYMBYTES):
-        ek.p[i] = rho[i]
+        polyvec_ntt(dk.pv, k)
+        polyvec_ntt(e, k)
 
-    dk.k = k
-    ek.k = k
+        for i in range(k):
+            polyvec_basemul_acc_montgomery(ek.pv.vec[i], a[i], dk.pv, k)
+            poly_tomont(ek.pv.vec[i])
+
+        for i in range(k):
+            poly_add_inplace(ek.pv.vec[i], e.vec[i])
+        polyvec_reduce(ek.pv, k)
+
+        for i in range(SYMBYTES):
+            ek.p[i] = rho[i]
+
+        dk.k = k
+        ek.k = k
+    finally:
+        zero_stack_u8(g_input)
+        zero_stack_u8(g)
+        _wipe_polyvec(e, k)
 
 
 def k_pke_keygen_k[k: Int](mut ek: KPKEEncryptionKey, mut dk: KPKEDecapsulationKey, d: Span[UInt8, ...]) raises:
@@ -1187,49 +1194,55 @@ def k_pke_keygen_k[k: Int](mut ek: KPKEEncryptionKey, mut dk: KPKEDecapsulationK
         raise Error("ML-KEM K-PKE keygen d must be 32 bytes")
 
     var g_input = StackBuffer[UInt8, SYMBYTES + 1]()
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(d[i])
-    g_input.push_unchecked(UInt8(k))
     var g = StackBuffer[UInt8, 2 * SYMBYTES]()
-    hash_g_into(g, Span[UInt8, ...](unsafe_ptr=g_input.ptr(), length=g_input.len()))
-    var rho = Span[UInt8, ...](unsafe_ptr=g.ptr(), length=SYMBYTES)
-    var sigma = Span[UInt8, ...](unsafe_ptr=g.ptr().unsafe_offset(SYMBYTES), length=SYMBYTES)
-
-    var a = Array[Polyvec, K_MAX](fill=Polyvec())
-    gen_matrix_k_static[k, False](a, Span[UInt8, ...](rho))
-
-    var nonce = UInt8(0)
-    comptime for i in range(k):
-        comptime if k == K_512:
-            poly_getnoise_eta1_512(dk.pv.vec[i], Span[UInt8, ...](sigma), nonce)
-        else:
-            poly_getnoise_eta1(dk.pv.vec[i], Span[UInt8, ...](sigma), nonce)
-        nonce += 1
-
     var e = Polyvec()
-    comptime for i in range(k):
-        comptime if k == K_512:
-            poly_getnoise_eta1_512(e.vec[i], Span[UInt8, ...](sigma), nonce)
-        else:
-            poly_getnoise_eta1(e.vec[i], Span[UInt8, ...](sigma), nonce)
-        nonce += 1
+    try:
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(d[i])
+        g_input.push_unchecked(UInt8(k))
+        hash_g_into(g, g_input.as_span())
+        var g_span = g.as_span()
+        var rho = g_span[0:SYMBYTES]
+        var sigma = g_span[SYMBYTES : 2 * SYMBYTES]
 
-    polyvec_ntt_k[k](dk.pv)
-    polyvec_ntt_k[k](e)
+        var a = Array[Polyvec, K_MAX](fill=Polyvec())
+        gen_matrix_k_static[k, False](a, rho)
 
-    comptime for i in range(k):
-        polyvec_basemul_acc_montgomery_k[k](ek.pv.vec[i], a[i], dk.pv)
-        poly_tomont(ek.pv.vec[i])
+        var nonce = UInt8(0)
+        comptime for i in range(k):
+            comptime if k == K_512:
+                poly_getnoise_eta1_512(dk.pv.vec[i], sigma, nonce)
+            else:
+                poly_getnoise_eta1(dk.pv.vec[i], sigma, nonce)
+            nonce += 1
 
-    comptime for i in range(k):
-        poly_add_inplace(ek.pv.vec[i], e.vec[i])
-    polyvec_reduce_k[k](ek.pv)
+        comptime for i in range(k):
+            comptime if k == K_512:
+                poly_getnoise_eta1_512(e.vec[i], sigma, nonce)
+            else:
+                poly_getnoise_eta1(e.vec[i], sigma, nonce)
+            nonce += 1
 
-    for i in range(SYMBYTES):
-        ek.p[i] = rho[i]
+        polyvec_ntt_k[k](dk.pv)
+        polyvec_ntt_k[k](e)
 
-    dk.k = k
-    ek.k = k
+        comptime for i in range(k):
+            polyvec_basemul_acc_montgomery_k[k](ek.pv.vec[i], a[i], dk.pv)
+            poly_tomont(ek.pv.vec[i])
+
+        comptime for i in range(k):
+            poly_add_inplace(ek.pv.vec[i], e.vec[i])
+        polyvec_reduce_k[k](ek.pv)
+
+        for i in range(SYMBYTES):
+            ek.p[i] = rho[i]
+
+        dk.k = k
+        ek.k = k
+    finally:
+        zero_stack_u8(g_input)
+        zero_stack_u8(g)
+        _wipe_polyvec(e, k)
 
 
 def k_pke_encrypt_into(mut ciphertext: StackBuffer[UInt8, CIPHERTEXTBYTES_MAX], ref ek: KPKEEncryptionKey, m: Span[UInt8, ...], r: Span[UInt8, ...]
@@ -1744,25 +1757,26 @@ def mlkem_encaps_seed_into(
         return False
 
     var h = StackBuffer[UInt8, SYMBYTES]()
-    hash_h_into(h, ek_bytes)
     var g_input = StackBuffer[UInt8, 2 * SYMBYTES]()
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(m[i])
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(h[i])
     var g = StackBuffer[UInt8, 2 * SYMBYTES]()
-    hash_g_into(g, Span[UInt8, ...](unsafe_ptr=g_input.ptr(), length=g_input.len()))
-    zero_stack_u8(g_input)
-    for i in range(SYMBYTES):
-        shared_out.push_unchecked(g[i])
-    if not k_pke_encrypt_into(ciphertext_out, ek, m, Span[UInt8, ...](unsafe_ptr=g.ptr().unsafe_offset(SYMBYTES), length=SYMBYTES)
-    ):
+    var ok = False
+    try:
+        hash_h_into(h, ek_bytes)
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(m[i])
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(h[i])
+        hash_g_into(g, g_input.as_span())
+        for i in range(SYMBYTES):
+            shared_out.push_unchecked(g[i])
+        ok = k_pke_encrypt_into(ciphertext_out, ek, m, g.as_span()[SYMBYTES : 2 * SYMBYTES])
+        return ok
+    finally:
+        zero_stack_u8(g_input)
         zero_stack_u8(g)
-        zero_stack_u8(shared_out)
-        zero_stack_u8(ciphertext_out)
-        return False
-    zero_stack_u8(g)
-    return True
+        if not ok:
+            zero_stack_u8(shared_out)
+            zero_stack_u8(ciphertext_out)
 
 
 def mlkem_encaps_seed_into_k[k: Int](mut ciphertext_out: StackBuffer[UInt8, CIPHERTEXTBYTES_MAX], mut shared_out: StackBuffer[UInt8, SYMBYTES], ek_bytes: Span[UInt8, ...], m: Span[UInt8, ...]) raises -> Bool:
@@ -1777,25 +1791,26 @@ def mlkem_encaps_seed_into_k[k: Int](mut ciphertext_out: StackBuffer[UInt8, CIPH
         return False
 
     var h = StackBuffer[UInt8, SYMBYTES]()
-    hash_h_into(h, ek_bytes)
     var g_input = StackBuffer[UInt8, 2 * SYMBYTES]()
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(m[i])
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(h[i])
     var g = StackBuffer[UInt8, 2 * SYMBYTES]()
-    hash_g_into(g, Span[UInt8, ...](unsafe_ptr=g_input.ptr(), length=g_input.len()))
-    zero_stack_u8(g_input)
-    for i in range(SYMBYTES):
-        shared_out.push_unchecked(g[i])
-    if not k_pke_encrypt_into_k[k](ciphertext_out, ek, m, Span[UInt8, ...](unsafe_ptr=g.ptr().unsafe_offset(SYMBYTES), length=SYMBYTES)
-    ):
+    var ok = False
+    try:
+        hash_h_into(h, ek_bytes)
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(m[i])
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(h[i])
+        hash_g_into(g, g_input.as_span())
+        for i in range(SYMBYTES):
+            shared_out.push_unchecked(g[i])
+        ok = k_pke_encrypt_into_k[k](ciphertext_out, ek, m, g.as_span()[SYMBYTES : 2 * SYMBYTES])
+        return ok
+    finally:
+        zero_stack_u8(g_input)
         zero_stack_u8(g)
-        zero_stack_u8(shared_out)
-        zero_stack_u8(ciphertext_out)
-        return False
-    zero_stack_u8(g)
-    return True
+        if not ok:
+            zero_stack_u8(shared_out)
+            zero_stack_u8(ciphertext_out)
 
 
 def _mlkem_encaps_seed_order(
@@ -1848,39 +1863,36 @@ def mlkem_decaps_into(mut shared_out: StackBuffer[UInt8, SYMBYTES], dk_bytes: Sp
         return False
 
     var m = StackBuffer[UInt8, SYMBYTES]()
-    if not k_pke_decrypt_msg(m, dk.pke_dk, ciphertext):
-        zero_stack_u8(m)
-        return False
-
     var g_input = StackBuffer[UInt8, 2 * SYMBYTES]()
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(m[i])
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(dk.ek.h[i])
     var g = StackBuffer[UInt8, 2 * SYMBYTES]()
-    hash_g_into(g, Span[UInt8, ...](unsafe_ptr=g_input.ptr(), length=g_input.len()))
-    zero_stack_u8(g_input)
-
     var ct_check = StackBuffer[UInt8, CIPHERTEXTBYTES_MAX]()
-    if not k_pke_encrypt_into(ct_check, dk.ek.pke_ek, Span[UInt8, ...](unsafe_ptr=m.ptr(), length=m.len()), Span[UInt8, ...](unsafe_ptr=g.ptr().unsafe_offset(SYMBYTES), length=SYMBYTES)
-    ):
+    var rejection = StackBuffer[UInt8, SYMBYTES]()
+    try:
+        if not k_pke_decrypt_msg(m, dk.pke_dk, ciphertext):
+            return False
+
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(m[i])
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(dk.ek.h[i])
+        hash_g_into(g, g_input.as_span())
+
+        if not k_pke_encrypt_into(
+            ct_check, dk.ek.pke_ek, m.as_span(), g.as_span()[SYMBYTES : 2 * SYMBYTES]
+        ):
+            return False
+
+        rkprf_into(rejection, Span[UInt8, ...](dk.z), ciphertext)
+        var equal = _ct_is_zero_u8(_bytes_diff(ct_check.as_span(), ciphertext))
+        for i in range(SYMBYTES):
+            shared_out.push_unchecked(_ct_select_u8(rejection[i], g[i], equal))
+        return True
+    finally:
         zero_stack_u8(m)
+        zero_stack_u8(g_input)
         zero_stack_u8(g)
         zero_stack_u8(ct_check)
-        return False
-
-    var rejection = StackBuffer[UInt8, SYMBYTES]()
-    rkprf_into(rejection, Span[UInt8, ...](dk.z), ciphertext)
-    var equal = _ct_is_zero_u8(_bytes_diff(Span[UInt8, ...](unsafe_ptr=ct_check.ptr(), length=ct_check.len()), ciphertext
-        ))
-    for i in range(SYMBYTES):
-        shared_out.push_unchecked(_ct_select_u8(rejection[i], g[i], equal))
-
-    zero_stack_u8(m)
-    zero_stack_u8(g)
-    zero_stack_u8(ct_check)
-    zero_stack_u8(rejection)
-    return True
+        zero_stack_u8(rejection)
 
 
 def mlkem_decaps_into_k[k: Int](mut shared_out: StackBuffer[UInt8, SYMBYTES], dk_bytes: Span[UInt8, ...], ciphertext: Span[UInt8, ...]) raises -> Bool:
@@ -1894,39 +1906,36 @@ def mlkem_decaps_into_k[k: Int](mut shared_out: StackBuffer[UInt8, SYMBYTES], dk
         return False
 
     var m = StackBuffer[UInt8, SYMBYTES]()
-    if not k_pke_decrypt_msg_k[k](m, dk.pke_dk, ciphertext):
-        zero_stack_u8(m)
-        return False
-
     var g_input = StackBuffer[UInt8, 2 * SYMBYTES]()
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(m[i])
-    for i in range(SYMBYTES):
-        g_input.push_unchecked(dk.ek.h[i])
     var g = StackBuffer[UInt8, 2 * SYMBYTES]()
-    hash_g_into(g, Span[UInt8, ...](unsafe_ptr=g_input.ptr(), length=g_input.len()))
-    zero_stack_u8(g_input)
-
     var ct_check = StackBuffer[UInt8, CIPHERTEXTBYTES_MAX]()
-    if not k_pke_encrypt_into_k[k](ct_check, dk.ek.pke_ek, Span[UInt8, ...](unsafe_ptr=m.ptr(), length=m.len()), Span[UInt8, ...](unsafe_ptr=g.ptr().unsafe_offset(SYMBYTES), length=SYMBYTES)
-    ):
+    var rejection = StackBuffer[UInt8, SYMBYTES]()
+    try:
+        if not k_pke_decrypt_msg_k[k](m, dk.pke_dk, ciphertext):
+            return False
+
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(m[i])
+        for i in range(SYMBYTES):
+            g_input.push_unchecked(dk.ek.h[i])
+        hash_g_into(g, g_input.as_span())
+
+        if not k_pke_encrypt_into_k[k](
+            ct_check, dk.ek.pke_ek, m.as_span(), g.as_span()[SYMBYTES : 2 * SYMBYTES]
+        ):
+            return False
+
+        rkprf_into(rejection, Span[UInt8, ...](dk.z), ciphertext)
+        var equal = _ct_is_zero_u8(_bytes_diff(ct_check.as_span(), ciphertext))
+        for i in range(SYMBYTES):
+            shared_out.push_unchecked(_ct_select_u8(rejection[i], g[i], equal))
+        return True
+    finally:
         zero_stack_u8(m)
+        zero_stack_u8(g_input)
         zero_stack_u8(g)
         zero_stack_u8(ct_check)
-        return False
-
-    var rejection = StackBuffer[UInt8, SYMBYTES]()
-    rkprf_into(rejection, Span[UInt8, ...](dk.z), ciphertext)
-    var equal = _ct_is_zero_u8(_bytes_diff(Span[UInt8, ...](unsafe_ptr=ct_check.ptr(), length=ct_check.len()), ciphertext
-        ))
-    for i in range(SYMBYTES):
-        shared_out.push_unchecked(_ct_select_u8(rejection[i], g[i], equal))
-
-    zero_stack_u8(m)
-    zero_stack_u8(g)
-    zero_stack_u8(ct_check)
-    zero_stack_u8(rejection)
-    return True
+        zero_stack_u8(rejection)
 
 
 def mlkem_decaps(dk_bytes: Span[UInt8, ...], ciphertext: Span[UInt8, ...], parameter_set: String

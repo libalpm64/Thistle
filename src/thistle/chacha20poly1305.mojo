@@ -15,7 +15,7 @@ from .chacha20 import (
     _chacha20_nonce_words,
 )
 from .poly1305 import Poly1305
-from .utils import volatile_wipe
+from .utils import volatile_wipe, ct_equal_16
 
 comptime _AEAD_CHUNK = 16384
 
@@ -48,6 +48,11 @@ def hchacha20(
 
     out_ptr.unsafe_bitcast[UInt32]().unsafe_store[alignment=1](0, row0)
     (out_ptr.unsafe_offset(16)).unsafe_bitcast[UInt32]().unsafe_store[alignment=1](0, row3)
+    volatile_wipe(Pointer(to=kw).unsafe_bitcast[UInt8](), 32)
+    volatile_wipe(Pointer(to=row0).unsafe_bitcast[UInt8](), 16)
+    volatile_wipe(Pointer(to=row1).unsafe_bitcast[UInt8](), 16)
+    volatile_wipe(Pointer(to=row2).unsafe_bitcast[UInt8](), 16)
+    volatile_wipe(Pointer(to=row3).unsafe_bitcast[UInt8](), 16)
 
 
 @always_inline
@@ -96,27 +101,22 @@ def _aead_encrypt(
     tag: Pointer[mut=True, UInt8, _, address_space=_],
 ) raises:
     var key_bytes = key.unsafe_ptr().unsafe_load[width=32, alignment=1](0)
-    var nonce_bytes = Array[UInt8, 12](fill=0)
-    for i in range(12):
-        nonce_bytes[i] = nonce[i]
-
     var kw = bitcast[DType.uint32, 8](key_bytes)
-    var nonce_span = Span[UInt8, ...](nonce_bytes)
-    var nw = _chacha20_nonce_words(nonce_span)
+    var nw = _chacha20_nonce_words(nonce)
     var block0 = chacha20_block_core(kw, 0, nw)
     var poly_key = Array[UInt8, 32](fill=0)
     poly_key.unsafe_ptr().unsafe_store[alignment=1](0, bitcast[DType.uint8, 64](block0).slice[32]())
-    var poly_key_span = Span[UInt8, ...](unsafe_ptr=poly_key.unsafe_ptr(), length=32)
 
     try:
-        var p = Poly1305(poly_key_span)
+        var p = Poly1305(Span[UInt8, ...](poly_key))
         var zeros16 = Array[UInt8, 16](fill=0)
         var zp = zeros16.unsafe_ptr()
         p.update(aad)
         _poly_pad16(p, len(aad), zp)
 
-        var cipher = ChaCha20(key_bytes, nonce_span, counter=1)
-        var src = input.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
+        var cipher = ChaCha20(key_bytes, nonce, counter=1)
+        cipher._check_counter_space(len(input))
+        var src = input.unsafe_ptr()
         var offset = 0
         while offset < len(input):
             var take = min(_AEAD_CHUNK, len(input) - offset)
@@ -129,9 +129,9 @@ def _aead_encrypt(
         p.finalize_into(Span[mut=True, UInt8, ...](unsafe_ptr=tag, length=16))
     finally:
         volatile_wipe(poly_key.unsafe_ptr(), 32)
-        volatile_wipe(Pointer(to=key_bytes).unsafe_mut_cast[True]().unsafe_bitcast[UInt8](), 32)
-        volatile_wipe(Pointer(to=kw).unsafe_mut_cast[True]().unsafe_bitcast[UInt8](), 32)
-        volatile_wipe(Pointer(to=block0).unsafe_mut_cast[True]().unsafe_bitcast[UInt8](), 64)
+        volatile_wipe(Pointer(to=key_bytes).unsafe_bitcast[UInt8](), 32)
+        volatile_wipe(Pointer(to=kw).unsafe_bitcast[UInt8](), 32)
+        volatile_wipe(Pointer(to=block0).unsafe_bitcast[UInt8](), 64)
 
 
 def chacha20_poly1305_encrypt(
@@ -177,12 +177,8 @@ def chacha20_poly1305_decrypt(
         raise Error("ChaCha20-Poly1305 plaintext output is too small")
 
     var key_bytes = key.unsafe_ptr().unsafe_load[width=32, alignment=1](0)
-    var nonce_bytes = Array[UInt8, 12](fill=0)
-    for i in range(12):
-        nonce_bytes[i] = nonce[i]
     var kw = bitcast[DType.uint32, 8](key_bytes)
-    var nonce_span = Span[UInt8, ...](nonce_bytes)
-    var nw = _chacha20_nonce_words(nonce_span)
+    var nw = _chacha20_nonce_words(nonce)
     var block0 = chacha20_block_core(kw, 0, nw)
     var poly_key = Array[UInt8, 32](fill=0)
     poly_key.unsafe_ptr().unsafe_store[alignment=1](0, bitcast[DType.uint8, 64](block0).slice[32]())
@@ -190,27 +186,23 @@ def chacha20_poly1305_decrypt(
     var expected = Array[UInt8, 16](fill=0)
     try:
         _aead_tag(
-            Span[UInt8, ...](unsafe_ptr=poly_key.unsafe_ptr(), length=32),
+            Span[UInt8, ...](poly_key),
             aad,
             ciphertext,
             expected.unsafe_ptr(),
         )
-        var diff: UInt8 = 0
-        for i in range(16):
-            diff |= expected[i] ^ tag[i]
-        if diff != 0:
+        if not ct_equal_16(Span[UInt8, ...](expected), tag):
             return False
 
-        var cipher = ChaCha20(key_bytes, nonce_span, counter=1)
-        var src = ciphertext.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
-        cipher._stream_xor(src, plaintext.unsafe_ptr(), len(ciphertext))
+        var cipher = ChaCha20(key_bytes, nonce, counter=1)
+        cipher._stream_xor(ciphertext.unsafe_ptr(), plaintext.unsafe_ptr(), len(ciphertext))
         return True
     finally:
         volatile_wipe(poly_key.unsafe_ptr(), 32)
         volatile_wipe(expected.unsafe_ptr(), 16)
-        volatile_wipe(Pointer(to=key_bytes).unsafe_mut_cast[True]().unsafe_bitcast[UInt8](), 32)
-        volatile_wipe(Pointer(to=kw).unsafe_mut_cast[True]().unsafe_bitcast[UInt8](), 32)
-        volatile_wipe(Pointer(to=block0).unsafe_mut_cast[True]().unsafe_bitcast[UInt8](), 64)
+        volatile_wipe(Pointer(to=key_bytes).unsafe_bitcast[UInt8](), 32)
+        volatile_wipe(Pointer(to=kw).unsafe_bitcast[UInt8](), 32)
+        volatile_wipe(Pointer(to=block0).unsafe_bitcast[UInt8](), 64)
 
 
 def xchacha20_poly1305_encrypt(
@@ -232,19 +224,23 @@ def xchacha20_poly1305_encrypt(
         raise Error("XChaCha20-Poly1305 ciphertext output is too small")
     if len(tag) < 16:
         raise Error("XChaCha20-Poly1305 tag output is too small")
-    var subkey_nonce = _xchacha_subkey_nonce(key, nonce)
-    var subkey_nonce_ptr = subkey_nonce.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+    var subkey = Array[UInt8, 32](fill=0)
+    var sub_nonce = Array[UInt8, 12](fill=0)
     try:
+        hchacha20(key, nonce[0:16], Span[mut=True, UInt8, ...](subkey))
+        for i in range(8):
+            sub_nonce[4 + i] = nonce[16 + i]
         chacha20_poly1305_encrypt(
-            Span[UInt8, ...](unsafe_ptr=subkey_nonce_ptr, length=32),
-            Span[UInt8, ...](unsafe_ptr=subkey_nonce_ptr.unsafe_offset(32), length=12),
+            Span[UInt8, ...](subkey),
+            Span[UInt8, ...](sub_nonce),
             aad,
             plaintext,
             ciphertext,
             tag,
         )
     finally:
-        volatile_wipe(subkey_nonce_ptr, 44)
+        volatile_wipe(subkey.unsafe_ptr(), 32)
+        volatile_wipe(sub_nonce.unsafe_ptr(), 12)
 
 
 def xchacha20_poly1305_decrypt(
@@ -262,21 +258,27 @@ def xchacha20_poly1305_decrypt(
         raise Error("XChaCha20-Poly1305 key must be 32 bytes")
     if len(nonce) != 24:
         raise Error("XChaCha20-Poly1305 nonce must be 24 bytes")
+    if len(tag) != 16:
+        return False
     if len(plaintext) < len(ciphertext):
         raise Error("XChaCha20-Poly1305 plaintext output is too small")
-    var subkey_nonce = _xchacha_subkey_nonce(key, nonce)
-    var subkey_nonce_ptr = subkey_nonce.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
+    var subkey = Array[UInt8, 32](fill=0)
+    var sub_nonce = Array[UInt8, 12](fill=0)
     try:
+        hchacha20(key, nonce[0:16], Span[mut=True, UInt8, ...](subkey))
+        for i in range(8):
+            sub_nonce[4 + i] = nonce[16 + i]
         return chacha20_poly1305_decrypt(
-            Span[UInt8, ...](unsafe_ptr=subkey_nonce_ptr, length=32),
-            Span[UInt8, ...](unsafe_ptr=subkey_nonce_ptr.unsafe_offset(32), length=12),
+            Span[UInt8, ...](subkey),
+            Span[UInt8, ...](sub_nonce),
             aad,
             ciphertext,
             tag,
             plaintext,
         )
     finally:
-        volatile_wipe(subkey_nonce_ptr, 44)
+        volatile_wipe(subkey.unsafe_ptr(), 32)
+        volatile_wipe(sub_nonce.unsafe_ptr(), 12)
 
 
 def _xchacha_subkey_nonce(

@@ -11,7 +11,7 @@ from .aes import (
     _validate_aes_rounds,
     _validate_aes_block_count
 )
-from .utils import StackBuffer, load_64be, store_64be, volatile_wipe
+from .utils import StackBuffer, load_64be, store_64be, volatile_wipe, ct_equal_16
 
 comptime SIMD16 = SIMD[DType.uint8, 16]
 comptime SIMD128 = SIMD[DType.uint64, 2]
@@ -73,7 +73,7 @@ def _mm_aesenclast_si128(lhs: SIMD128, rhs: SIMD128) -> SIMD128:
 
 
 @always_inline
-def _mm_loadu_si128(ptr: Pointer[mut=True, UInt8, _, address_space=_]) -> SIMD128:
+def _mm_loadu_si128(ptr: Pointer[mut=_, UInt8, _, address_space=_]) -> SIMD128:
     return ptr.unsafe_bitcast[UInt64]().unsafe_load[width=2, alignment=1]()
 
 
@@ -86,7 +86,7 @@ def _mm_storeu_si128(ptr: Pointer[mut=True, UInt8, _, address_space=_], data: SI
 @always_inline
 def _write_gcm_counter(
     counter_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     block_index: Int
 ) -> None:
     """Write J0 with its low 32 bits incremented by block_index + 1 for GCM (NIST SP 800-38D,
@@ -112,7 +112,7 @@ def _write_gcm_counter(
 
 
 @always_inline
-def _load_round_key(idx: Int, round_keys: Pointer[mut=True, UInt32, _, address_space=_]) -> SIMD128:
+def _load_round_key(idx: Int, round_keys: Pointer[mut=_, UInt32, _, address_space=_]) -> SIMD128:
     var raw = (
         round_keys.unsafe_offset(idx * 4).unsafe_bitcast[UInt8]().unsafe_load[
             width=16, alignment=1
@@ -126,7 +126,7 @@ def _load_round_key(idx: Int, round_keys: Pointer[mut=True, UInt32, _, address_s
 
 def x86_aes_encrypt_128(
     pt: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt one AES-128 block in place using AES-NI (FIPS 197, sec. 5.1)."""
     var state = _mm_loadu_si128(pt)
@@ -136,7 +136,7 @@ def x86_aes_encrypt_128(
 
 def x86_aes_encrypt_192(
     pt: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt one AES-192 block in place using AES-NI (FIPS 197, sec. 5.1)."""
     var state = _mm_loadu_si128(pt)
@@ -146,7 +146,7 @@ def x86_aes_encrypt_192(
 
 def x86_aes_encrypt_256(
     pt: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt one AES-256 block in place using AES-NI (FIPS 197, sec. 5.1)."""
     var state = _mm_loadu_si128(pt)
@@ -157,7 +157,7 @@ def x86_aes_encrypt_256(
 @always_inline
 def x86_aes_encrypt_128_direct(
     mut state: SIMD128,
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt an AES-128 state held in a vector register."""
     var keys = StaticTuple[SIMD128, 11]()
@@ -173,7 +173,7 @@ def x86_aes_encrypt_128_direct(
 @always_inline
 def x86_aes_encrypt_192_direct(
     mut state: SIMD128,
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt an AES-192 state held in a vector register."""
     var keys = StaticTuple[SIMD128, 13]()
@@ -189,7 +189,7 @@ def x86_aes_encrypt_192_direct(
 @always_inline
 def x86_aes_encrypt_256_direct(
     mut state: SIMD128,
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt an AES-256 state held in a vector register."""
     var keys = StaticTuple[SIMD128, 15]()
@@ -204,7 +204,7 @@ def x86_aes_encrypt_256_direct(
 
 @always_inline
 def _arm_load_keys[N: Int](
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> Array[SIMD16, N]:
     var keys = Array[SIMD16, N](fill=SIMD16(0))
     comptime for i in range(N):
@@ -233,7 +233,7 @@ def _arm_enc_block[NR: Int](
 
 def arm_aes_encrypt_128(
     pt: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt one AES-128 block in place using ARM crypto instructions."""
     var keys = _arm_load_keys[11](round_keys)
@@ -243,7 +243,7 @@ def arm_aes_encrypt_128(
 
 def arm_aes_encrypt_192(
     pt: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt one AES-192 block in place using ARM crypto instructions."""
     var keys = _arm_load_keys[13](round_keys)
@@ -253,7 +253,7 @@ def arm_aes_encrypt_192(
 
 def arm_aes_encrypt_256(
     pt: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_]
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_]
 ) -> None:
     """Encrypt one AES-256 block in place using ARM crypto instructions."""
     var keys = _arm_load_keys[15](round_keys)
@@ -492,33 +492,46 @@ def x86_aes_ecb_kernel(
 
 
 @always_inline
-def x86_aes_cbc_kernel(
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+def _x86_aes_cbc_loop[NR: Int](
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    iv_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    iv_ptr: Pointer[mut=_, UInt8, _, address_space=_],
+) -> None:
+    var keys = StaticTuple[SIMD128, NR + 1]()
+    comptime for r in range(NR + 1):
+        keys[r] = _load_round_key(r, round_keys)
+    var prev_block = _mm_loadu_si128(iv_ptr)
+    var i = 0
+    while i < num_blocks:
+        var block = _mm_loadu_si128(input_ptr.unsafe_offset(i * 16)) ^ prev_block ^ keys[0]
+        comptime for r in range(1, NR):
+            block = _mm_aesenc_si128(block, keys[r])
+        block = _mm_aesenclast_si128(block, keys[NR])
+        _mm_storeu_si128(output_ptr.unsafe_offset(i * 16), block)
+        prev_block = block
+        i += 1
+    volatile_wipe(Pointer(to=keys).unsafe_bitcast[UInt64](), 2 * (NR + 1))
+
+
+@always_inline
+def x86_aes_cbc_kernel(
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
+    output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
+    num_blocks: Int,
+    iv_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     rounds: Int
 ) -> None:
     _validate_aes_rounds(rounds)
     _validate_aes_block_count(num_blocks)
-    var prev_block = _mm_loadu_si128(iv_ptr)
-    
-    var i = 0
-    while i < num_blocks:
-        var block = _mm_loadu_si128(input_ptr.unsafe_offset(i * 16))
-        block = block ^ prev_block
-        
-        if rounds == 10:
-            x86_aes_encrypt_128_direct(block, round_keys)
-        elif rounds == 12:
-            x86_aes_encrypt_192_direct(block, round_keys)
-        else:
-            x86_aes_encrypt_256_direct(block, round_keys)
-        
-        _mm_storeu_si128(output_ptr.unsafe_offset(i * 16), block)
-        prev_block = block
-        i += 1
+    if rounds == 10:
+        _x86_aes_cbc_loop[10](input_ptr, output_ptr, round_keys, num_blocks, iv_ptr)
+    elif rounds == 12:
+        _x86_aes_cbc_loop[12](input_ptr, output_ptr, round_keys, num_blocks, iv_ptr)
+    else:
+        _x86_aes_cbc_loop[14](input_ptr, output_ptr, round_keys, num_blocks, iv_ptr)
 
 
 @always_inline
@@ -531,80 +544,128 @@ def _gf_mul2_xts_simd(val: SIMD128) -> SIMD128:
 
 
 @always_inline
-def x86_aes_xts_kernel(
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+def _x86_aes_xts_loop[NR: Int](
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys1: Pointer[mut=True, UInt32, _, address_space=_],
-    round_keys2: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys1: Pointer[mut=_, UInt32, _, address_space=_],
+    round_keys2: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    tweak_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    tweak_ptr: Pointer[mut=_, UInt8, _, address_space=_],
+) -> None:
+    var keys2 = StaticTuple[SIMD128, NR + 1]()
+    comptime for r in range(NR + 1):
+        keys2[r] = _load_round_key(r, round_keys2)
+    var tweak = _mm_loadu_si128(tweak_ptr) ^ keys2[0]
+    comptime for r in range(1, NR):
+        tweak = _mm_aesenc_si128(tweak, keys2[r])
+    tweak = _mm_aesenclast_si128(tweak, keys2[NR])
+    volatile_wipe(Pointer(to=keys2).unsafe_bitcast[UInt64](), 2 * (NR + 1))
+
+    var keys = StaticTuple[SIMD128, NR + 1]()
+    comptime for r in range(NR + 1):
+        keys[r] = _load_round_key(r, round_keys1)
+
+    var i = 0
+    while i + 8 <= num_blocks:
+        var t0 = tweak
+        var t1 = _gf_mul2_xts_simd(t0)
+        var t2 = _gf_mul2_xts_simd(t1)
+        var t3 = _gf_mul2_xts_simd(t2)
+        var t4 = _gf_mul2_xts_simd(t3)
+        var t5 = _gf_mul2_xts_simd(t4)
+        var t6 = _gf_mul2_xts_simd(t5)
+        var t7 = _gf_mul2_xts_simd(t6)
+        tweak = _gf_mul2_xts_simd(t7)
+        var b0 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 0) * 16)) ^ t0 ^ keys[0]
+        var b1 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 1) * 16)) ^ t1 ^ keys[0]
+        var b2 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 2) * 16)) ^ t2 ^ keys[0]
+        var b3 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 3) * 16)) ^ t3 ^ keys[0]
+        var b4 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 4) * 16)) ^ t4 ^ keys[0]
+        var b5 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 5) * 16)) ^ t5 ^ keys[0]
+        var b6 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 6) * 16)) ^ t6 ^ keys[0]
+        var b7 = _mm_loadu_si128(input_ptr.unsafe_offset((i + 7) * 16)) ^ t7 ^ keys[0]
+        comptime for r in range(1, NR):
+            b0 = _mm_aesenc_si128(b0, keys[r])
+            b1 = _mm_aesenc_si128(b1, keys[r])
+            b2 = _mm_aesenc_si128(b2, keys[r])
+            b3 = _mm_aesenc_si128(b3, keys[r])
+            b4 = _mm_aesenc_si128(b4, keys[r])
+            b5 = _mm_aesenc_si128(b5, keys[r])
+            b6 = _mm_aesenc_si128(b6, keys[r])
+            b7 = _mm_aesenc_si128(b7, keys[r])
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 0) * 16), _mm_aesenclast_si128(b0, keys[NR]) ^ t0)
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 1) * 16), _mm_aesenclast_si128(b1, keys[NR]) ^ t1)
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 2) * 16), _mm_aesenclast_si128(b2, keys[NR]) ^ t2)
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 3) * 16), _mm_aesenclast_si128(b3, keys[NR]) ^ t3)
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 4) * 16), _mm_aesenclast_si128(b4, keys[NR]) ^ t4)
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 5) * 16), _mm_aesenclast_si128(b5, keys[NR]) ^ t5)
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 6) * 16), _mm_aesenclast_si128(b6, keys[NR]) ^ t6)
+        _mm_storeu_si128(output_ptr.unsafe_offset((i + 7) * 16), _mm_aesenclast_si128(b7, keys[NR]) ^ t7)
+        i += 8
+    while i < num_blocks:
+        var b = _mm_loadu_si128(input_ptr.unsafe_offset(i * 16)) ^ tweak ^ keys[0]
+        comptime for r in range(1, NR):
+            b = _mm_aesenc_si128(b, keys[r])
+        _mm_storeu_si128(output_ptr.unsafe_offset(i * 16), _mm_aesenclast_si128(b, keys[NR]) ^ tweak)
+        tweak = _gf_mul2_xts_simd(tweak)
+        i += 1
+    volatile_wipe(Pointer(to=keys).unsafe_bitcast[UInt64](), 2 * (NR + 1))
+
+
+@always_inline
+def x86_aes_xts_kernel(
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
+    output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    round_keys1: Pointer[mut=_, UInt32, _, address_space=_],
+    round_keys2: Pointer[mut=_, UInt32, _, address_space=_],
+    num_blocks: Int,
+    tweak_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     rounds: Int
 ) -> None:
     _validate_aes_rounds(rounds)
     _validate_aes_block_count(num_blocks)
-    var tweak = _mm_loadu_si128(tweak_ptr)
-    
     if rounds == 10:
-        x86_aes_encrypt_128_direct(tweak, round_keys2)
+        _x86_aes_xts_loop[10](input_ptr, output_ptr, round_keys1, round_keys2, num_blocks, tweak_ptr)
     elif rounds == 12:
-        x86_aes_encrypt_192_direct(tweak, round_keys2)
+        _x86_aes_xts_loop[12](input_ptr, output_ptr, round_keys1, round_keys2, num_blocks, tweak_ptr)
     else:
-        x86_aes_encrypt_256_direct(tweak, round_keys2)
-    
-    var i = 0
-    while i < num_blocks:
-        var in_block = _mm_loadu_si128(input_ptr.unsafe_offset(i * 16))
-        var xored = in_block ^ tweak
-        
-        if rounds == 10:
-            x86_aes_encrypt_128_direct(xored, round_keys1)
-        elif rounds == 12:
-            x86_aes_encrypt_192_direct(xored, round_keys1)
-        else:
-            x86_aes_encrypt_256_direct(xored, round_keys1)
-        
-        var result = xored ^ tweak
-        _mm_storeu_si128(output_ptr.unsafe_offset(i * 16), result)
-        
-        tweak = _gf_mul2_xts_simd(tweak)
-        i += 1
+        _x86_aes_xts_loop[14](input_ptr, output_ptr, round_keys1, round_keys2, num_blocks, tweak_ptr)
 
 
 @always_inline
 def aes_encrypt(
     pt: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     rounds: Int = 10
 ) -> None:
     """Select hardware AES from compile-time target features, with a bitsliced fallback."""
     if rounds != 10 and rounds != 12 and rounds != 14:
         abort("AES round count must be 10, 12, or 14")
-    comptime if CompilationTarget._has_feature["sse"]() and CompilationTarget._has_feature["aes"]():
+    comptime if has_x86_aes_ni():
         if rounds == 10:
             x86_aes_encrypt_128(pt, round_keys)
         elif rounds == 12:
             x86_aes_encrypt_192(pt, round_keys)
         else:
             x86_aes_encrypt_256(pt, round_keys)
-    else:
-        comptime if CompilationTarget._has_feature["crypto"]() or CompilationTarget._has_feature["aes"]():
-            if rounds == 10:
-                arm_aes_encrypt_128(pt, round_keys)
-            elif rounds == 12:
-                arm_aes_encrypt_192(pt, round_keys)
-            else:
-                arm_aes_encrypt_256(pt, round_keys)
+    elif has_arm_crypto():
+        if rounds == 10:
+            arm_aes_encrypt_128(pt, round_keys)
+        elif rounds == 12:
+            arm_aes_encrypt_192(pt, round_keys)
         else:
-            cpu_aes_encrypt(pt, round_keys, rounds)
+            arm_aes_encrypt_256(pt, round_keys)
+    else:
+        cpu_aes_encrypt(pt, round_keys.unsafe_mut_cast[True](), rounds)
 
 
 @always_inline
 def aes_gcm_ctr_kernel(
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     rounds: Int
 ) -> None:
     """Apply GCTR from inc32(J0) (NIST SP 800-38D, secs. 6.5 and 7.1); authentication is handled
@@ -616,22 +677,19 @@ def aes_gcm_ctr_kernel(
         abort("AES-GCM block count cannot be negative")
     if num_blocks > 0xFFFFFFFE:
         abort("AES-GCM block count exceeds 2^32-2 limit")
-    comptime if CompilationTarget._has_feature["sse"]() and CompilationTarget._has_feature["aes"]():
+    comptime if has_x86_aes_ni() or has_arm_crypto():
         _hw_gcm_ctr_kernel(input_ptr, output_ptr, round_keys, num_blocks, j0_ptr, rounds)
     else:
-        comptime if CompilationTarget._has_feature["crypto"]() or CompilationTarget._has_feature["aes"]():
-            _hw_gcm_ctr_kernel(input_ptr, output_ptr, round_keys, num_blocks, j0_ptr, rounds)
-        else:
-            _soft_gcm_ctr_kernel(input_ptr, output_ptr, round_keys, num_blocks, j0_ptr, rounds)
+        _soft_gcm_ctr_kernel(input_ptr, output_ptr, round_keys, num_blocks, j0_ptr, rounds)
 
 
 @always_inline
 def _hw_gcm_ctr_kernel(
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     rounds: Int
 ) -> None:
     comptime if has_arm_crypto():
@@ -672,175 +730,303 @@ def _hw_gcm_ctr_kernel(
             out_block.unsafe_store(j, in_block.unsafe_load(j) ^ cp.unsafe_load(j))
 
         i += 1
+    volatile_wipe(cp, 16)
+
+
+@always_inline("nodebug")
+def _ctr_bswap_last32(v: SIMD[DType.uint32, 4]) -> SIMD128:
+    var b = bitcast[DType.uint8, 16](v)
+    return bitcast[DType.uint64, 2](
+        b.shuffle[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 14, 13, 12]()
+    )
 
 
 @always_inline
 def _x86_gcm_ctr_loop[NR: Int](
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_]
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_]
 ):
     # Interleave independent counters so each round key serves the whole batch.
     var keys = StaticTuple[SIMD128, NR + 1]()
     comptime for r in range(NR + 1):
         keys[r] = _load_round_key(r, round_keys)
-    var j0 = _mm_loadu_si128(j0_ptr)
-    var prefix = j0[1] & UInt64(0xFFFFFFFF)
-    var counter = byte_swap(UInt32(j0[1] >> 32)) + UInt32(1)
+    var j0_u32 = bitcast[DType.uint32, 4](_mm_loadu_si128(j0_ptr))
+    var ctr_vec = SIMD[DType.uint32, 4](
+        j0_u32[0], j0_u32[1], j0_u32[2], byte_swap(j0_u32[3]) + UInt32(1)
+    )
+    comptime INC1 = SIMD[DType.uint32, 4](0, 0, 0, 1)
     var i = 0
     while i + 8 <= num_blocks:
-        var blocks = StaticTuple[SIMD128, 8]()
-        comptime for b in range(8):
-            blocks[b] = SIMD128(j0[0], prefix | (UInt64(byte_swap(counter + UInt32(b))) << 32)) ^ keys[0]
+        var b0 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
+        var b1 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
+        var b2 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
+        var b3 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
+        var b4 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
+        var b5 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
+        var b6 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
+        var b7 = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
         comptime for r in range(1, NR):
-            comptime for b in range(8):
-                blocks[b] = _mm_aesenc_si128(blocks[b], keys[r])
-        comptime for b in range(8):
-            blocks[b] = _mm_aesenclast_si128(blocks[b], keys[NR])
-            var offset = (i + b) * 16
-            _mm_storeu_si128(output_ptr.unsafe_offset(offset), _mm_loadu_si128(input_ptr.unsafe_offset(offset)) ^ blocks[b])
-        comptime for b in range(8):
-            Pointer(to=blocks).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](2 * b, SIMD128(0))
-        counter += 8
+            b0 = _mm_aesenc_si128(b0, keys[r])
+            b1 = _mm_aesenc_si128(b1, keys[r])
+            b2 = _mm_aesenc_si128(b2, keys[r])
+            b3 = _mm_aesenc_si128(b3, keys[r])
+            b4 = _mm_aesenc_si128(b4, keys[r])
+            b5 = _mm_aesenc_si128(b5, keys[r])
+            b6 = _mm_aesenc_si128(b6, keys[r])
+            b7 = _mm_aesenc_si128(b7, keys[r])
+        var base = i * 16
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 0), _mm_loadu_si128(input_ptr.unsafe_offset(base + 0)) ^ _mm_aesenclast_si128(b0, keys[NR]))
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 16), _mm_loadu_si128(input_ptr.unsafe_offset(base + 16)) ^ _mm_aesenclast_si128(b1, keys[NR]))
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 32), _mm_loadu_si128(input_ptr.unsafe_offset(base + 32)) ^ _mm_aesenclast_si128(b2, keys[NR]))
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 48), _mm_loadu_si128(input_ptr.unsafe_offset(base + 48)) ^ _mm_aesenclast_si128(b3, keys[NR]))
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 64), _mm_loadu_si128(input_ptr.unsafe_offset(base + 64)) ^ _mm_aesenclast_si128(b4, keys[NR]))
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 80), _mm_loadu_si128(input_ptr.unsafe_offset(base + 80)) ^ _mm_aesenclast_si128(b5, keys[NR]))
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 96), _mm_loadu_si128(input_ptr.unsafe_offset(base + 96)) ^ _mm_aesenclast_si128(b6, keys[NR]))
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 112), _mm_loadu_si128(input_ptr.unsafe_offset(base + 112)) ^ _mm_aesenclast_si128(b7, keys[NR]))
         i += 8
     while i < num_blocks:
-        var block = SIMD128(j0[0], prefix | (UInt64(byte_swap(counter)) << 32)) ^ keys[0]
+        var block = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
         comptime for r in range(1, NR):
             block = _mm_aesenc_si128(block, keys[r])
         block = _mm_aesenclast_si128(block, keys[NR])
         _mm_storeu_si128(output_ptr.unsafe_offset(i * 16), _mm_loadu_si128(input_ptr.unsafe_offset(i * 16)) ^ block)
-        Pointer(to=block).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
-        counter += 1
         i += 1
     volatile_wipe(Pointer(to=keys).unsafe_bitcast[UInt64](), 2 * (NR + 1))
 
 
-@always_inline
-def _x86_gcm_fused_loop[NR: Int](
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+@no_inline
+def _x86_gcm_encrypt_fused[NR: Int](
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     mut gh: _GHash,
-    ghash_ciphertext: Bool
 ):
-    # Fold GHASH into the 8-way CTR loop so ciphertext stays in registers.
-    var keys = StaticTuple[SIMD128, NR + 1]()
+    """Fused 8-way AES-NI CTR + reflected-domain Karatsuba GHASH encryption.
+
+    Interleaves AES rounds of the next 8 blocks with GHASH of the previous 8
+    ciphertext blocks, using single-pshufb byte reversal and deferred reduction.
+    """
+    var keys = Array[SIMD128, NR + 1](fill=SIMD128(0))
     comptime for r in range(NR + 1):
         keys[r] = _load_round_key(r, round_keys)
-    var j0 = _mm_loadu_si128(j0_ptr)
-    var prefix = j0[1] & UInt64(0xFFFFFFFF)
-    var counter = byte_swap(UInt32(j0[1] >> 32)) + UInt32(1)
-    var y = SIMD128(_bitrev64(gh.y_hi), _bitrev64(gh.y_lo))
+    var j0_u32 = bitcast[DType.uint32, 4](_mm_loadu_si128(j0_ptr))
+    var ctr_vec = SIMD[DType.uint32, 4](
+        j0_u32[0], j0_u32[1], j0_u32[2], byte_swap(j0_u32[3]) + UInt32(1)
+    )
+    comptime INC1 = SIMD[DType.uint32, 4](0, 0, 0, 1)
+    var y = SIMD128(gh.y_lo, gh.y_hi)
 
     var i = 0
-    while i + 8 <= num_blocks:
-        var blocks = StaticTuple[SIMD128, 8]()
-        comptime for b in range(8):
-            blocks[b] = SIMD128(
-                j0[0], prefix | (UInt64(byte_swap(counter + UInt32(b))) << 32)
-            ) ^ keys[0]
+    if num_blocks >= 8:
+        # Prime the pipeline with the first 8 encrypted blocks.
+        var b0 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
+        var b1 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
+        var b2 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
+        var b3 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
+        var b4 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
+        var b5 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
+        var b6 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
+        var b7 = _ctr_bswap_last32(ctr_vec) ^ keys[0]; ctr_vec += INC1
         comptime for r in range(1, NR):
-            comptime for b in range(8):
-                blocks[b] = _mm_aesenc_si128(blocks[b], keys[r])
+            var rk = keys[r]
+            b0 = _mm_aesenc_si128(b0, rk)
+            b1 = _mm_aesenc_si128(b1, rk)
+            b2 = _mm_aesenc_si128(b2, rk)
+            b3 = _mm_aesenc_si128(b3, rk)
+            b4 = _mm_aesenc_si128(b4, rk)
+            b5 = _mm_aesenc_si128(b5, rk)
+            b6 = _mm_aesenc_si128(b6, rk)
+            b7 = _mm_aesenc_si128(b7, rk)
+        var rk_last = keys[NR]
+        var c0 = _mm_loadu_si128(input_ptr.unsafe_offset(0)) ^ _mm_aesenclast_si128(b0, rk_last)
+        var c1 = _mm_loadu_si128(input_ptr.unsafe_offset(16)) ^ _mm_aesenclast_si128(b1, rk_last)
+        var c2 = _mm_loadu_si128(input_ptr.unsafe_offset(32)) ^ _mm_aesenclast_si128(b2, rk_last)
+        var c3 = _mm_loadu_si128(input_ptr.unsafe_offset(48)) ^ _mm_aesenclast_si128(b3, rk_last)
+        var c4 = _mm_loadu_si128(input_ptr.unsafe_offset(64)) ^ _mm_aesenclast_si128(b4, rk_last)
+        var c5 = _mm_loadu_si128(input_ptr.unsafe_offset(80)) ^ _mm_aesenclast_si128(b5, rk_last)
+        var c6 = _mm_loadu_si128(input_ptr.unsafe_offset(96)) ^ _mm_aesenclast_si128(b6, rk_last)
+        var c7 = _mm_loadu_si128(input_ptr.unsafe_offset(112)) ^ _mm_aesenclast_si128(b7, rk_last)
+        _mm_storeu_si128(output_ptr.unsafe_offset(0), c0)
+        _mm_storeu_si128(output_ptr.unsafe_offset(16), c1)
+        _mm_storeu_si128(output_ptr.unsafe_offset(32), c2)
+        _mm_storeu_si128(output_ptr.unsafe_offset(48), c3)
+        _mm_storeu_si128(output_ptr.unsafe_offset(64), c4)
+        _mm_storeu_si128(output_ptr.unsafe_offset(80), c5)
+        _mm_storeu_si128(output_ptr.unsafe_offset(96), c6)
+        _mm_storeu_si128(output_ptr.unsafe_offset(112), c7)
+        i = 8
 
-        var g = StaticTuple[SIMD128, 8]()
-        comptime for b in range(8):
-            blocks[b] = _mm_aesenclast_si128(blocks[b], keys[NR])
-            var off = (i + b) * 16
-            var pt = _mm_loadu_si128(input_ptr.unsafe_offset(off))
-            var ct = pt ^ blocks[b]
-            _mm_storeu_si128(output_ptr.unsafe_offset(off), ct)
-            g[b] = ct if ghash_ciphertext else pt
+        # Main steady-state loop: stitch GHASH of previous 8 ciphertext blocks
+        # into the AES-NI rounds of the next 8 blocks.
+        while i + 8 <= num_blocks:
+            var rk0 = keys[0]
+            b0 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+            b1 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+            b2 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+            b3 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+            b4 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+            b5 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+            b6 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+            b7 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
 
-        var lo = SIMD128(0)
-        var hi = SIMD128(0)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[0])) ^ y, gh.hn8, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[1])), gh.hn7, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[2])), gh.hn6, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[3])), gh.hn5, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[4])), gh.hn4, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[5])), gh.hn3, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[6])), gh.hn2, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[7])), gh.hn, lo, hi)
-        y = _reduce_vec(lo, hi)
-        counter += 8
-        i += 8
+            var acc_lo = SIMD128(0)
+            var acc_hi = SIMD128(0)
+            var acc_mid = SIMD128(0)
+
+            comptime for r in range(1, NR):
+                var rk = keys[r]
+                b0 = _mm_aesenc_si128(b0, rk)
+                b1 = _mm_aesenc_si128(b1, rk)
+                b2 = _mm_aesenc_si128(b2, rk)
+                b3 = _mm_aesenc_si128(b3, rk)
+                b4 = _mm_aesenc_si128(b4, rk)
+                b5 = _mm_aesenc_si128(b5, rk)
+                b6 = _mm_aesenc_si128(b6, rk)
+                b7 = _mm_aesenc_si128(b7, rk)
+                comptime if r == 1:
+                    _karatsuba_acc(_bswap128(c0) ^ y, gh.hn8, gh.hn8_x, acc_lo, acc_hi, acc_mid)
+                elif r == 2:
+                    _karatsuba_acc(_bswap128(c1), gh.hn7, gh.hn7_x, acc_lo, acc_hi, acc_mid)
+                elif r == 3:
+                    _karatsuba_acc(_bswap128(c2), gh.hn6, gh.hn6_x, acc_lo, acc_hi, acc_mid)
+                elif r == 4:
+                    _karatsuba_acc(_bswap128(c3), gh.hn5, gh.hn5_x, acc_lo, acc_hi, acc_mid)
+                elif r == 5:
+                    _karatsuba_acc(_bswap128(c4), gh.hn4, gh.hn4_x, acc_lo, acc_hi, acc_mid)
+                elif r == 6:
+                    _karatsuba_acc(_bswap128(c5), gh.hn3, gh.hn3_x, acc_lo, acc_hi, acc_mid)
+                elif r == 7:
+                    _karatsuba_acc(_bswap128(c6), gh.hn2, gh.hn2_x, acc_lo, acc_hi, acc_mid)
+                elif r == 8:
+                    _karatsuba_acc(_bswap128(c7), gh.hn, gh.hn_x, acc_lo, acc_hi, acc_mid)
+                elif r == 9:
+                    var mid = acc_mid ^ acc_lo ^ acc_hi
+                    y = _reduce_refl(acc_lo ^ _shl64(mid), acc_hi ^ _shr64(mid))
+
+            var base = i * 16
+            var rkl = keys[NR]
+            c0 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 0)) ^ _mm_aesenclast_si128(b0, rkl)
+            c1 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 16)) ^ _mm_aesenclast_si128(b1, rkl)
+            c2 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 32)) ^ _mm_aesenclast_si128(b2, rkl)
+            c3 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 48)) ^ _mm_aesenclast_si128(b3, rkl)
+            c4 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 64)) ^ _mm_aesenclast_si128(b4, rkl)
+            c5 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 80)) ^ _mm_aesenclast_si128(b5, rkl)
+            c6 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 96)) ^ _mm_aesenclast_si128(b6, rkl)
+            c7 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 112)) ^ _mm_aesenclast_si128(b7, rkl)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 0), c0)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 16), c1)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 32), c2)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 48), c3)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 64), c4)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 80), c5)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 96), c6)
+            _mm_storeu_si128(output_ptr.unsafe_offset(base + 112), c7)
+            i += 8
+
+        # Finish GHASH for the final pending 8 blocks.
+        var acc_lo = SIMD128(0)
+        var acc_hi = SIMD128(0)
+        var acc_mid = SIMD128(0)
+        _karatsuba_acc(_bswap128(c0) ^ y, gh.hn8, gh.hn8_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c1), gh.hn7, gh.hn7_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c2), gh.hn6, gh.hn6_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c3), gh.hn5, gh.hn5_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c4), gh.hn4, gh.hn4_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c5), gh.hn3, gh.hn3_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c6), gh.hn2, gh.hn2_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c7), gh.hn, gh.hn_x, acc_lo, acc_hi, acc_mid)
+        var mid = acc_mid ^ acc_lo ^ acc_hi
+        y = _reduce_refl(acc_lo ^ _shl64(mid), acc_hi ^ _shr64(mid))
 
     if i + 4 <= num_blocks:
-        var blocks = StaticTuple[SIMD128, 4]()
-        comptime for b in range(4):
-            blocks[b] = SIMD128(
-                j0[0], prefix | (UInt64(byte_swap(counter + UInt32(b))) << 32)
-            ) ^ keys[0]
+        var rk0 = keys[0]
+        var b0 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+        var b1 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+        var b2 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
+        var b3 = _ctr_bswap_last32(ctr_vec) ^ rk0; ctr_vec += INC1
         comptime for r in range(1, NR):
-            comptime for b in range(4):
-                blocks[b] = _mm_aesenc_si128(blocks[b], keys[r])
-
-        var g = StaticTuple[SIMD128, 4]()
-        comptime for b in range(4):
-            blocks[b] = _mm_aesenclast_si128(blocks[b], keys[NR])
-            var off = (i + b) * 16
-            var pt = _mm_loadu_si128(input_ptr.unsafe_offset(off))
-            var ct = pt ^ blocks[b]
-            _mm_storeu_si128(output_ptr.unsafe_offset(off), ct)
-            g[b] = ct if ghash_ciphertext else pt
-
-        var lo = SIMD128(0)
-        var hi = SIMD128(0)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[0])) ^ y, gh.hn4, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[1])), gh.hn3, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[2])), gh.hn2, lo, hi)
-        _clmul_acc(_rev128(bitcast[DType.uint8, 16](g[3])), gh.hn, lo, hi)
-        y = _reduce_vec(lo, hi)
-        counter += 4
+            var rk = keys[r]
+            b0 = _mm_aesenc_si128(b0, rk)
+            b1 = _mm_aesenc_si128(b1, rk)
+            b2 = _mm_aesenc_si128(b2, rk)
+            b3 = _mm_aesenc_si128(b3, rk)
+        var base = i * 16
+        var rkl = keys[NR]
+        var c0 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 0)) ^ _mm_aesenclast_si128(b0, rkl)
+        var c1 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 16)) ^ _mm_aesenclast_si128(b1, rkl)
+        var c2 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 32)) ^ _mm_aesenclast_si128(b2, rkl)
+        var c3 = _mm_loadu_si128(input_ptr.unsafe_offset(base + 48)) ^ _mm_aesenclast_si128(b3, rkl)
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 0), c0)
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 16), c1)
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 32), c2)
+        _mm_storeu_si128(output_ptr.unsafe_offset(base + 48), c3)
+        var acc_lo = SIMD128(0)
+        var acc_hi = SIMD128(0)
+        var acc_mid = SIMD128(0)
+        _karatsuba_acc(_bswap128(c0) ^ y, gh.hn4, gh.hn4_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c1), gh.hn3, gh.hn3_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c2), gh.hn2, gh.hn2_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128(c3), gh.hn, gh.hn_x, acc_lo, acc_hi, acc_mid)
+        var mid = acc_mid ^ acc_lo ^ acc_hi
+        y = _reduce_refl(acc_lo ^ _shl64(mid), acc_hi ^ _shr64(mid))
         i += 4
 
     while i < num_blocks:
-        var block = SIMD128(
-            j0[0], prefix | (UInt64(byte_swap(counter)) << 32)
-        ) ^ keys[0]
+        var block = _ctr_bswap_last32(ctr_vec) ^ keys[0]
+        ctr_vec += INC1
         comptime for r in range(1, NR):
             block = _mm_aesenc_si128(block, keys[r])
         block = _mm_aesenclast_si128(block, keys[NR])
         var off = i * 16
-        var pt = _mm_loadu_si128(input_ptr.unsafe_offset(off))
-        var ct = pt ^ block
+        var ct = _mm_loadu_si128(input_ptr.unsafe_offset(off)) ^ block
         _mm_storeu_si128(output_ptr.unsafe_offset(off), ct)
-        var g = ct if ghash_ciphertext else pt
-        y = _gf_mul_nat(_rev128(bitcast[DType.uint8, 16](g)) ^ y, gh.hn)
-        counter += 1
+        y = _gf_mul_refl(_bswap128(ct) ^ y, gh.hn)
         i += 1
 
-    gh.y_hi = _bitrev64(y[0])
-    gh.y_lo = _bitrev64(y[1])
-    volatile_wipe(Pointer(to=keys).unsafe_bitcast[UInt64](), 2 * (NR + 1))
+    gh.y_lo = y[0]
+    gh.y_hi = y[1]
+    volatile_wipe(keys.unsafe_ptr().unsafe_bitcast[UInt64](), 2 * (NR + 1))
 
 
 @always_inline
 def _arm_gcm_ctr_loop[NR: Int](
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_]
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_]
 ) -> None:
     var keys = _arm_load_keys[NR + 1](round_keys)
-    var ctr = StackBuffer[UInt8, 64]()
-    var cp = ctr.ptr()
+    var j0u32 = bitcast[DType.uint32, 4](j0_ptr.unsafe_load[width=16, alignment=1](0))
+    var ctr_base = llvm_intrinsic["llvm.bswap.i32", UInt32, has_side_effect=False](j0u32[3]) + 1
     var i = 0
     while i + 4 <= num_blocks:
-        _write_gcm_counter(cp, j0_ptr, i)
-        _write_gcm_counter(cp.unsafe_offset(16), j0_ptr, i + 1)
-        _write_gcm_counter(cp.unsafe_offset(32), j0_ptr, i + 2)
-        _write_gcm_counter(cp.unsafe_offset(48), j0_ptr, i + 3)
-        var b0 = cp.unsafe_load[width=16, alignment=1](0)
-        var b1 = cp.unsafe_load[width=16, alignment=1](16)
-        var b2 = cp.unsafe_load[width=16, alignment=1](32)
-        var b3 = cp.unsafe_load[width=16, alignment=1](48)
+        var b0_v = j0u32
+        var b1_v = j0u32
+        var b2_v = j0u32
+        var b3_v = j0u32
+        b0_v[3] = llvm_intrinsic["llvm.bswap.i32", UInt32, has_side_effect=False](ctr_base + UInt32(i + 0))
+        b1_v[3] = llvm_intrinsic["llvm.bswap.i32", UInt32, has_side_effect=False](ctr_base + UInt32(i + 1))
+        b2_v[3] = llvm_intrinsic["llvm.bswap.i32", UInt32, has_side_effect=False](ctr_base + UInt32(i + 2))
+        b3_v[3] = llvm_intrinsic["llvm.bswap.i32", UInt32, has_side_effect=False](ctr_base + UInt32(i + 3))
+        var b0 = bitcast[DType.uint8, 16](b0_v)
+        var b1 = bitcast[DType.uint8, 16](b1_v)
+        var b2 = bitcast[DType.uint8, 16](b2_v)
+        var b3 = bitcast[DType.uint8, 16](b3_v)
         comptime for r in range(NR - 1):
             b0 = _aesmc(_aese(b0, keys[r]))
             b1 = _aesmc(_aese(b1, keys[r]))
@@ -858,26 +1044,27 @@ def _arm_gcm_ctr_loop[NR: Int](
         q.unsafe_store[alignment=1](48, p.unsafe_load[width=16, alignment=1](48) ^ b3)
         i += 4
     while i < num_blocks:
-        _write_gcm_counter(cp, j0_ptr, i)
-        var ks = _arm_enc_block[NR](cp.unsafe_load[width=16, alignment=1](0), keys)
+        var cv = j0u32
+        cv[3] = llvm_intrinsic["llvm.bswap.i32", UInt32, has_side_effect=False](ctr_base + UInt32(i))
+        var ks = _arm_enc_block[NR](bitcast[DType.uint8, 16](cv), keys)
         (output_ptr.unsafe_offset(i * 16)).unsafe_store[alignment=1](
             0, (input_ptr.unsafe_offset(i * 16)).unsafe_load[width=16, alignment=1](0) ^ ks
         )
         i += 1
+    volatile_wipe(keys.unsafe_ptr().unsafe_bitcast[UInt64](), 2 * (NR + 1))
 
 
 @always_inline
-def _arm_gcm_fused_loop[NR: Int](
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+def _arm_gcm_encrypt_fused[NR: Int](
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     mut gh: _GHash,
-    ghash_ciphertext: Bool
 ) -> None:
     var keys = _arm_load_keys[NR + 1](round_keys)
-    var y = SIMD128(_bitrev64(gh.y_hi), _bitrev64(gh.y_lo))
+    var y = SIMD128(gh.y_lo, gh.y_hi)
 
     var j0u32 = bitcast[DType.uint32, 4](j0_ptr.unsafe_load[width=16, alignment=1](0))
     var ctr_base = llvm_intrinsic["llvm.bswap.i32", UInt32, has_side_effect=False](j0u32[3]) + 1
@@ -904,19 +1091,21 @@ def _arm_gcm_fused_loop[NR: Int](
             var pt = p.unsafe_load[width=16, alignment=1](k * 16)
             var ct = pt ^ b[k]
             q.unsafe_store[alignment=1](k * 16, ct)
-            g[k] = ct if ghash_ciphertext else pt
+            g[k] = ct
 
-        var lo = SIMD128(0)
-        var hi = SIMD128(0)
-        _clmul_acc(_rev128(g[0]) ^ y, gh.hn8, lo, hi)
-        _clmul_acc(_rev128(g[1]), gh.hn7, lo, hi)
-        _clmul_acc(_rev128(g[2]), gh.hn6, lo, hi)
-        _clmul_acc(_rev128(g[3]), gh.hn5, lo, hi)
-        _clmul_acc(_rev128(g[4]), gh.hn4, lo, hi)
-        _clmul_acc(_rev128(g[5]), gh.hn3, lo, hi)
-        _clmul_acc(_rev128(g[6]), gh.hn2, lo, hi)
-        _clmul_acc(_rev128(g[7]), gh.hn, lo, hi)
-        y = _reduce_vec(lo, hi)
+        var acc_lo = SIMD128(0)
+        var acc_hi = SIMD128(0)
+        var acc_mid = SIMD128(0)
+        _karatsuba_acc(_bswap128_u8(g[0]) ^ y, gh.hn8, gh.hn8_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[1]), gh.hn7, gh.hn7_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[2]), gh.hn6, gh.hn6_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[3]), gh.hn5, gh.hn5_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[4]), gh.hn4, gh.hn4_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[5]), gh.hn3, gh.hn3_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[6]), gh.hn2, gh.hn2_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[7]), gh.hn, gh.hn_x, acc_lo, acc_hi, acc_mid)
+        var mid = acc_mid ^ acc_lo ^ acc_hi
+        y = _reduce_refl(acc_lo ^ _shl64(mid), acc_hi ^ _shr64(mid))
         i += 8
 
     if i + 4 <= num_blocks:
@@ -940,15 +1129,17 @@ def _arm_gcm_fused_loop[NR: Int](
             var pt = p.unsafe_load[width=16, alignment=1](k * 16)
             var ct = pt ^ b[k]
             q.unsafe_store[alignment=1](k * 16, ct)
-            g[k] = ct if ghash_ciphertext else pt
+            g[k] = ct
 
-        var lo = SIMD128(0)
-        var hi = SIMD128(0)
-        _clmul_acc(_rev128(g[0]) ^ y, gh.hn4, lo, hi)
-        _clmul_acc(_rev128(g[1]), gh.hn3, lo, hi)
-        _clmul_acc(_rev128(g[2]), gh.hn2, lo, hi)
-        _clmul_acc(_rev128(g[3]), gh.hn, lo, hi)
-        y = _reduce_vec(lo, hi)
+        var acc_lo = SIMD128(0)
+        var acc_hi = SIMD128(0)
+        var acc_mid = SIMD128(0)
+        _karatsuba_acc(_bswap128_u8(g[0]) ^ y, gh.hn4, gh.hn4_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[1]), gh.hn3, gh.hn3_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[2]), gh.hn2, gh.hn2_x, acc_lo, acc_hi, acc_mid)
+        _karatsuba_acc(_bswap128_u8(g[3]), gh.hn, gh.hn_x, acc_lo, acc_hi, acc_mid)
+        var mid = acc_mid ^ acc_lo ^ acc_hi
+        y = _reduce_refl(acc_lo ^ _shl64(mid), acc_hi ^ _shr64(mid))
         i += 4
 
     while i < num_blocks:
@@ -960,24 +1151,24 @@ def _arm_gcm_fused_loop[NR: Int](
         var p0 = (input_ptr.unsafe_offset(i * 16)).unsafe_load[width=16, alignment=1](0)
         var c0 = p0 ^ ks
         (output_ptr.unsafe_offset(i * 16)).unsafe_store[alignment=1](0, c0)
-        var g0 = c0 if ghash_ciphertext else p0
-        y = _gf_mul_nat(_rev128(g0) ^ y, gh.hn)
+        y = _gf_mul_refl(_bswap128_u8(c0) ^ y, gh.hn)
         i += 1
 
-    gh.y_hi = _bitrev64(y[0])
-    gh.y_lo = _bitrev64(y[1])
+    gh.y_lo = y[0]
+    gh.y_hi = y[1]
+    volatile_wipe(keys.unsafe_ptr().unsafe_bitcast[UInt64](), 2 * (NR + 1))
 
 
 @always_inline
 def _soft_gcm_ctr_kernel(
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    round_keys: Pointer[mut=True, UInt32, _, address_space=_],
+    round_keys: Pointer[mut=_, UInt32, _, address_space=_],
     num_blocks: Int,
-    j0_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    j0_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     rounds: Int
 ) -> None:
-    var skey = cpu_aes_ct_skey(round_keys, rounds)
+    var skey = cpu_aes_ct_skey(round_keys.unsafe_mut_cast[True](), rounds)
     var ks = Array[UInt8, 256](fill=0)
     var kp = ks.unsafe_ptr()
     var i = 0
@@ -1009,51 +1200,72 @@ def has_aes_ni() -> Bool:
 comptime _GCM_MAX_INPUT_BYTES = 68719476704
 
 
-@always_inline("nodebug")
-def _bitrev64(v: UInt64) -> UInt64:
-    return llvm_intrinsic["llvm.bitreverse.i64", UInt64, has_side_effect=False](v)
-
-
 @always_inline
 def has_x86_pclmul() -> Bool:
     return CompilationTarget.is_x86() and CompilationTarget._has_feature["pclmul"]()
 
 
 @always_inline
-def _has_clmul() -> Bool:
-    return has_x86_pclmul() or (
-        CompilationTarget.has_neon() and CompilationTarget._has_feature["aes"]()
+def _has_arm_pmull() -> Bool:
+    return (
+        CompilationTarget.has_neon()
         and not CompilationTarget.is_x86()
+        and (CompilationTarget._has_feature["crypto"]() or CompilationTarget._has_feature["aes"]())
     )
 
 
+@always_inline
+def _has_clmul() -> Bool:
+    return has_x86_pclmul() or _has_arm_pmull()
+
+
 @always_inline("nodebug")
-def _clmul64(a: UInt64, b: UInt64) -> SIMD128:
+def _clmul_lo(a: SIMD128, b: SIMD128) -> SIMD128:
     comptime if has_x86_pclmul():
         return llvm_intrinsic[
             "llvm.x86.pclmulqdq", SIMD128, has_side_effect=False
-        ](SIMD128(a, 0), SIMD128(b, 0), UInt8(0))
-    elif CompilationTarget.has_neon() and CompilationTarget._has_feature["aes"]() and not CompilationTarget.is_x86():
+        ](a, b, UInt8(0x00))
+    elif _has_arm_pmull():
         return bitcast[DType.uint64, 2](
-            llvm_intrinsic["llvm.aarch64.neon.pmull64", SIMD16, has_side_effect=False](a, b)
+            llvm_intrinsic["llvm.aarch64.neon.pmull64", SIMD16, has_side_effect=False](a[0], b[0])
         )
     else:
         return SIMD128(0)
 
 
 @always_inline("nodebug")
-def _rev128(v: SIMD16) -> SIMD128:
+def _clmul_hi(a: SIMD128, b: SIMD128) -> SIMD128:
+    comptime if has_x86_pclmul():
+        return llvm_intrinsic[
+            "llvm.x86.pclmulqdq", SIMD128, has_side_effect=False
+        ](a, b, UInt8(0x11))
+    elif _has_arm_pmull():
+        return bitcast[DType.uint64, 2](
+            llvm_intrinsic["llvm.aarch64.neon.pmull64", SIMD16, has_side_effect=False](a[1], b[1])
+        )
+    else:
+        return SIMD128(0)
+
+
+@always_inline("nodebug")
+def _bswap128_u8(v: SIMD16) -> SIMD128:
     return bitcast[DType.uint64, 2](
-        llvm_intrinsic["llvm.bitreverse.v16i8", SIMD16, has_side_effect=False](v)
+        v.shuffle[15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]()
     )
 
 
 @always_inline("nodebug")
-def _load_nat128(p: Pointer[mut=True, UInt8, _, address_space=_]) -> SIMD128:
-    return _rev128(p.unsafe_load[width=16, alignment=1](0))
+def _bswap128(v: SIMD128) -> SIMD128:
+    return _bswap128_u8(bitcast[DType.uint8, 16](v))
+
+
+@always_inline("nodebug")
+def _load_refl128(p: Pointer[mut=_, UInt8, _, address_space=_]) -> SIMD128:
+    return _bswap128_u8(p.unsafe_load[width=16, alignment=1](0))
 
 
 comptime _ZERO128 = SIMD128(0)
+comptime _GHASH_REFL_POLY = SIMD128(UInt64(0xC200000000000000), UInt64(0))
 
 
 @always_inline("nodebug")
@@ -1067,36 +1279,47 @@ def _shr64(v: SIMD128) -> SIMD128:
 
 
 @always_inline("nodebug")
-def _clmul_acc(a: SIMD128, b: SIMD128, mut lo: SIMD128, mut hi: SIMD128):
-    """XOR an unreduced Karatsuba carryless product into the lo/hi accumulators."""
-    var p00 = _clmul64(a[0], b[0])
-    var p11 = _clmul64(a[1], b[1])
-    var axs = a ^ a.shuffle[1, 0]()
-    var bxs = b ^ b.shuffle[1, 0]()
-    var pm = _clmul64(axs[0], bxs[0]) ^ p00 ^ p11
-    lo ^= p00 ^ _shl64(pm)
-    hi ^= p11 ^ _shr64(pm)
+def _mul_x_refl(h: SIMD128) -> SIMD128:
+    """Multiply a reflected GHASH element by x mod (x^128 + 0xC2*2^56*x^64 + 1)."""
+    var carry = h[1] >> 63
+    var mask = UInt64(0) - carry
+    var lo = (h[0] << 1) ^ (mask & UInt64(1))
+    var hi = ((h[1] << 1) | (h[0] >> 63)) ^ (mask & UInt64(0xC200000000000000))
+    return SIMD128(lo, hi)
 
 
 @always_inline("nodebug")
-def _reduce_vec(lo: SIMD128, hi: SIMD128) -> SIMD128:
-    """Reduce a 256-bit carryless product modulo the GHASH polynomial (NIST SP 800-38D, sec.
-    6.3).
-    """
-    # 0x87 encodes the low terms of x^128 + x^7 + x^2 + x + 1.
-    var f = _clmul64(hi[1], 0x87)
-    var hi2 = hi ^ _shr64(f)
-    var lo2 = lo ^ _shl64(f)
-    return lo2 ^ _clmul64(hi2[0], 0x87)
+def _karatsuba_acc(
+    a: SIMD128,
+    b: SIMD128,
+    b_xor: SIMD128,
+    mut acc_lo: SIMD128,
+    mut acc_hi: SIMD128,
+    mut acc_mid: SIMD128,
+):
+    """Accumulate one Karatsuba carryless product into deferred (lo, hi, mid) lanes."""
+    acc_lo ^= _clmul_lo(a, b)
+    acc_hi ^= _clmul_hi(a, b)
+    var a_xor = a ^ a.shuffle[1, 0]()
+    acc_mid ^= _clmul_lo(a_xor, b_xor)
 
 
 @always_inline("nodebug")
-def _gf_mul_nat(a: SIMD128, b: SIMD128) -> SIMD128:
-    """Multiply and reduce two elements in the GHASH field (NIST SP 800-38D, sec. 6.3)."""
-    var lo = SIMD128(0)
-    var hi = SIMD128(0)
-    _clmul_acc(a, b, lo, hi)
-    return _reduce_vec(lo, hi)
+def _reduce_refl(lo: SIMD128, hi: SIMD128) -> SIMD128:
+    """Gueron reflected-domain reduction modulo x^128 + x^127 + x^126 + x^121 + 1."""
+    var t0 = _clmul_lo(lo, _GHASH_REFL_POLY)
+    var v = lo.shuffle[1, 0]() ^ t0
+    var t1 = _clmul_lo(v, _GHASH_REFL_POLY)
+    return hi ^ v.shuffle[1, 0]() ^ t1
+
+
+@always_inline("nodebug")
+def _gf_mul_refl(a: SIMD128, b: SIMD128) -> SIMD128:
+    """Multiply and reduce two reflected GHASH elements (with b pre-scaled by x)."""
+    var lo = _clmul_lo(a, b)
+    var hi = _clmul_hi(a, b)
+    var mid = _clmul_lo(a ^ a.shuffle[1, 0](), b ^ b.shuffle[1, 0]()) ^ lo ^ hi
+    return _reduce_refl(lo ^ _shl64(mid), hi ^ _shr64(mid))
 
 
 struct _GHash(Copyable):
@@ -1112,27 +1335,66 @@ struct _GHash(Copyable):
     var hn6: SIMD128
     var hn7: SIMD128
     var hn8: SIMD128
+    var hn_x: SIMD128
+    var hn2_x: SIMD128
+    var hn3_x: SIMD128
+    var hn4_x: SIMD128
+    var hn5_x: SIMD128
+    var hn6_x: SIMD128
+    var hn7_x: SIMD128
+    var hn8_x: SIMD128
 
     def __init__(out self, h_hi: UInt64, h_lo: UInt64):
         self.h_hi = h_hi
         self.h_lo = h_lo
         self.y_hi = 0
         self.y_lo = 0
-        self.hn = SIMD128(_bitrev64(h_hi), _bitrev64(h_lo))
-        self.hn2 = _gf_mul_nat(self.hn, self.hn)
-        self.hn3 = _gf_mul_nat(self.hn2, self.hn)
-        self.hn4 = _gf_mul_nat(self.hn2, self.hn2)
-        self.hn5 = _gf_mul_nat(self.hn4, self.hn)
-        self.hn6 = _gf_mul_nat(self.hn4, self.hn2)
-        self.hn7 = _gf_mul_nat(self.hn4, self.hn3)
-        self.hn8 = _gf_mul_nat(self.hn4, self.hn4)
+        self.hn = _mul_x_refl(SIMD128(h_lo, h_hi))
+        self.hn2 = _gf_mul_refl(self.hn, self.hn)
+        self.hn3 = _gf_mul_refl(self.hn2, self.hn)
+        self.hn4 = _gf_mul_refl(self.hn2, self.hn2)
+        self.hn5 = _gf_mul_refl(self.hn4, self.hn)
+        self.hn6 = _gf_mul_refl(self.hn4, self.hn2)
+        self.hn7 = _gf_mul_refl(self.hn4, self.hn3)
+        self.hn8 = _gf_mul_refl(self.hn4, self.hn4)
+        self.hn_x = self.hn ^ self.hn.shuffle[1, 0]()
+        self.hn2_x = self.hn2 ^ self.hn2.shuffle[1, 0]()
+        self.hn3_x = self.hn3 ^ self.hn3.shuffle[1, 0]()
+        self.hn4_x = self.hn4 ^ self.hn4.shuffle[1, 0]()
+        self.hn5_x = self.hn5 ^ self.hn5.shuffle[1, 0]()
+        self.hn6_x = self.hn6 ^ self.hn6.shuffle[1, 0]()
+        self.hn7_x = self.hn7 ^ self.hn7.shuffle[1, 0]()
+        self.hn8_x = self.hn8 ^ self.hn8.shuffle[1, 0]()
+
+    def wipe(mut self):
+        """Explicitly volatile-wipe every field without relying on struct layout."""
+        Pointer(to=self.h_hi).unsafe_store[volatile=True](0, UInt64(0))
+        Pointer(to=self.h_lo).unsafe_store[volatile=True](0, UInt64(0))
+        Pointer(to=self.y_hi).unsafe_store[volatile=True](0, UInt64(0))
+        Pointer(to=self.y_lo).unsafe_store[volatile=True](0, UInt64(0))
+        Pointer(to=self.hn).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn2).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn3).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn4).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn5).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn6).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn7).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn8).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn2_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn3_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn4_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn5_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn6_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn7_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
+        Pointer(to=self.hn8_x).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](0, SIMD128(0))
 
     @always_inline
     def _mul_y_by_h(mut self):
         comptime if _has_clmul():
-            var y = _gf_mul_nat(SIMD128(_bitrev64(self.y_hi), _bitrev64(self.y_lo)), self.hn)
-            self.y_hi = _bitrev64(y[0])
-            self.y_lo = _bitrev64(y[1])
+            var y = _gf_mul_refl(SIMD128(self.y_lo, self.y_hi), self.hn)
+            self.y_lo = y[0]
+            self.y_hi = y[1]
             return
 
         self._mul_y_by_h_soft()
@@ -1164,7 +1426,7 @@ struct _GHash(Copyable):
         self.y_lo = z_lo
 
     @always_inline
-    def update(mut self, data: Pointer[mut=True, UInt8, _, address_space=_], length: Int
+    def update(mut self, data: Pointer[mut=_, UInt8, _, address_space=_], length: Int
     ):
         comptime if _has_clmul():
             self._update_clmul(data, length)
@@ -1173,36 +1435,56 @@ struct _GHash(Copyable):
         self._update_soft(data, length)
 
     @always_inline
-    def _update_clmul(mut self, data: Pointer[mut=True, UInt8, _, address_space=_], length: Int
+    def _update_clmul(mut self, data: Pointer[mut=_, UInt8, _, address_space=_], length: Int
     ):
-        var y = SIMD128(_bitrev64(self.y_hi), _bitrev64(self.y_lo))
+        var y = SIMD128(self.y_lo, self.y_hi)
         var off = 0
 
-        while off + 64 <= length:
-            var lo = SIMD128(0)
-            var hi = SIMD128(0)
-            _clmul_acc(_load_nat128(data.unsafe_offset(off)) ^ y, self.hn4, lo, hi)
-            _clmul_acc(_load_nat128(data.unsafe_offset(off).unsafe_offset(16)), self.hn3, lo, hi)
-            _clmul_acc(_load_nat128(data.unsafe_offset(off).unsafe_offset(32)), self.hn2, lo, hi)
-            _clmul_acc(_load_nat128(data.unsafe_offset(off).unsafe_offset(48)), self.hn, lo, hi)
-            y = _reduce_vec(lo, hi)
+        while off + 128 <= length:
+            var acc_lo = SIMD128(0)
+            var acc_hi = SIMD128(0)
+            var acc_mid = SIMD128(0)
+            var p = data.unsafe_offset(off)
+            _karatsuba_acc(_load_refl128(p) ^ y, self.hn8, self.hn8_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(16)), self.hn7, self.hn7_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(32)), self.hn6, self.hn6_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(48)), self.hn5, self.hn5_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(64)), self.hn4, self.hn4_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(80)), self.hn3, self.hn3_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(96)), self.hn2, self.hn2_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(112)), self.hn, self.hn_x, acc_lo, acc_hi, acc_mid)
+            var mid = acc_mid ^ acc_lo ^ acc_hi
+            y = _reduce_refl(acc_lo ^ _shl64(mid), acc_hi ^ _shr64(mid))
+            off += 128
+
+        if off + 64 <= length:
+            var acc_lo = SIMD128(0)
+            var acc_hi = SIMD128(0)
+            var acc_mid = SIMD128(0)
+            var p = data.unsafe_offset(off)
+            _karatsuba_acc(_load_refl128(p) ^ y, self.hn4, self.hn4_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(16)), self.hn3, self.hn3_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(32)), self.hn2, self.hn2_x, acc_lo, acc_hi, acc_mid)
+            _karatsuba_acc(_load_refl128(p.unsafe_offset(48)), self.hn, self.hn_x, acc_lo, acc_hi, acc_mid)
+            var mid = acc_mid ^ acc_lo ^ acc_hi
+            y = _reduce_refl(acc_lo ^ _shl64(mid), acc_hi ^ _shr64(mid))
             off += 64
 
         while off + 16 <= length:
-            y = _gf_mul_nat(_load_nat128(data.unsafe_offset(off)) ^ y, self.hn)
+            y = _gf_mul_refl(_load_refl128(data.unsafe_offset(off)) ^ y, self.hn)
             off += 16
 
         if off < length:
             var block = Array[UInt8, 16](fill=0)
             for i in range(length - off):
                 block[i] = data[unsafe_offset=off + i]
-            y = _gf_mul_nat(_load_nat128(block.unsafe_ptr()) ^ y, self.hn)
+            y = _gf_mul_refl(_load_refl128(block.unsafe_ptr()) ^ y, self.hn)
 
-        self.y_hi = _bitrev64(y[0])
-        self.y_lo = _bitrev64(y[1])
+        self.y_lo = y[0]
+        self.y_hi = y[1]
 
     @always_inline
-    def _update_soft(mut self, data: Pointer[mut=True, UInt8, _, address_space=_], length: Int
+    def _update_soft(mut self, data: Pointer[mut=_, UInt8, _, address_space=_], length: Int
     ):
         var off = 0
         while off < length:
@@ -1226,18 +1508,15 @@ struct _GHash(Copyable):
 
 @always_inline
 def _encrypt_block(
-    rk: Pointer[mut=True, UInt32, _, address_space=_], rounds: Int,
-    src: Pointer[mut=True, UInt8, _, address_space=_], dst: Pointer[mut=True, UInt8, _, address_space=_]
+    rk: Pointer[mut=_, UInt32, _, address_space=_], rounds: Int,
+    src: Pointer[mut=_, UInt8, _, address_space=_], dst: Pointer[mut=True, UInt8, _, address_space=_]
 ):
     for i in range(16):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
-    comptime if CompilationTarget._has_feature["sse"]() and CompilationTarget._has_feature["aes"]():
+    comptime if has_x86_aes_ni() or has_arm_crypto():
         aes_encrypt(dst, rk, rounds)
     else:
-        comptime if CompilationTarget._has_feature["crypto"]() or CompilationTarget._has_feature["aes"]():
-            aes_encrypt(dst, rk, rounds)
-        else:
-            cpu_aes_ct_encrypt(dst, rk, rounds)
+        cpu_aes_ct_encrypt(dst, rk.unsafe_mut_cast[True](), rounds)
 
 
 def _derive_j0(
@@ -1253,105 +1532,80 @@ def _derive_j0(
         j0[15] = 1
         return
     var gh = _GHash(h_hi, h_lo)
-    var iv_buf = List[UInt8](capacity=len(iv))
-    for i in range(len(iv)):
-        iv_buf.append(iv[i])
-    gh.update(iv_buf.unsafe_ptr(), len(iv))
+    gh.update(iv.unsafe_ptr(), len(iv))
     gh.update_lengths(UInt64(0), UInt64(len(iv)) * 8)
     store_64be(j0.unsafe_ptr(), 0, gh.y_hi)
     store_64be(j0.unsafe_ptr(), 8, gh.y_lo)
+    gh.wipe()
 
 
-def _gctr_and_ghash(
-    rk: Pointer[mut=True, UInt32, _, address_space=_], rounds: Int,
+def _gctr_tail(
+    rk: Pointer[mut=_, UInt32, _, address_space=_],
+    rounds: Int,
     j0: Array[UInt8, 16],
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    full_blocks: Int,
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
-    length: Int,
-    mut gh: _GHash,
-    ghash_ciphertext: Bool
+    rem: Int,
 ):
-    var j0_buf = Array[UInt8, 16](fill=0)
-    for i in range(16):
-        j0_buf[i] = j0[i]
-    var full_blocks = length // 16
-
-    var fused = False
-    comptime if has_x86_aes_ni() and has_x86_pclmul():
-        if rounds == 10:
-            _x86_gcm_fused_loop[10](
-                input_ptr, output_ptr, rk, full_blocks, j0_buf.unsafe_ptr(), gh, ghash_ciphertext
-            )
-        elif rounds == 12:
-            _x86_gcm_fused_loop[12](
-                input_ptr, output_ptr, rk, full_blocks, j0_buf.unsafe_ptr(), gh, ghash_ciphertext
-            )
-        else:
-            _x86_gcm_fused_loop[14](
-                input_ptr, output_ptr, rk, full_blocks, j0_buf.unsafe_ptr(), gh, ghash_ciphertext
-            )
-        fused = True
-    comptime if has_arm_crypto():
-        if rounds == 10:
-            _arm_gcm_fused_loop[10](
-                input_ptr, output_ptr, rk, full_blocks, j0_buf.unsafe_ptr(), gh, ghash_ciphertext
-            )
-        elif rounds == 12:
-            _arm_gcm_fused_loop[12](
-                input_ptr, output_ptr, rk, full_blocks, j0_buf.unsafe_ptr(), gh, ghash_ciphertext
-            )
-        else:
-            _arm_gcm_fused_loop[14](
-                input_ptr, output_ptr, rk, full_blocks, j0_buf.unsafe_ptr(), gh, ghash_ciphertext
-            )
-        fused = True
-
-    if not fused:
-        aes_gcm_ctr_kernel(
-            input_ptr, output_ptr, rk, full_blocks, j0_buf.unsafe_ptr(), rounds
-        )
-
-    var rem = length - full_blocks * 16
-    if rem > 0:
-        var ctr = Array[UInt8, 16](fill=0)
-        var ks = Array[UInt8, 16](fill=0)
-        _write_gcm_counter(ctr.unsafe_ptr(), j0_buf.unsafe_ptr(), full_blocks)
-        _encrypt_block(rk, rounds, ctr.unsafe_ptr(), ks.unsafe_ptr())
-        var off = full_blocks * 16
-        for i in range(rem):
-            output_ptr[unsafe_offset=off + i] = input_ptr[unsafe_offset=off + i] ^ ks[i]
-
-    if fused:
-        if rem > 0:
-            var off = full_blocks * 16
-            if ghash_ciphertext:
-                gh.update(output_ptr.unsafe_offset(off), rem)
-            else:
-                gh.update(input_ptr.unsafe_offset(off), rem)
-    elif ghash_ciphertext:
-        gh.update(output_ptr, length)
-    else:
-        gh.update(input_ptr, length)
+    if rem <= 0:
+        return
+    var ctr = Array[UInt8, 16](fill=0)
+    var ks = Array[UInt8, 16](fill=0)
+    _write_gcm_counter(ctr.unsafe_ptr(), j0.unsafe_ptr(), full_blocks)
+    _encrypt_block(rk, rounds, ctr.unsafe_ptr(), ks.unsafe_ptr())
+    var off = full_blocks * 16
+    for i in range(rem):
+        output_ptr[unsafe_offset=off + i] = input_ptr[unsafe_offset=off + i] ^ ks[i]
+    volatile_wipe(ks.unsafe_ptr(), 16)
 
 
-def _gcm_core_keyed(
-    rk: Pointer[mut=True, UInt32, _, address_space=_], rounds: Int,
+def _gcm_encrypt_keyed(
+    rk: Pointer[mut=_, UInt32, _, address_space=_], rounds: Int,
     mut gh: _GHash,
     iv: Span[UInt8, ...], aad: Span[UInt8, ...],
-    input_ptr: Pointer[mut=True, UInt8, _, address_space=_],
+    input_ptr: Pointer[mut=_, UInt8, _, address_space=_],
     output_ptr: Pointer[mut=True, UInt8, _, address_space=_],
     length: Int,
     mut tag: Array[UInt8, 16],
-    ghash_ciphertext: Bool
-) raises:
+):
     var j0 = Array[UInt8, 16](fill=0)
     _derive_j0(gh.h_hi, gh.h_lo, iv, j0)
 
     if len(aad) > 0:
-        var aad_ptr = aad.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
-        gh.update(aad_ptr, len(aad))
+        gh.update(aad.unsafe_ptr(), len(aad))
 
-    _gctr_and_ghash(rk, rounds, j0, input_ptr, output_ptr, length, gh, ghash_ciphertext)
+    var full_blocks = length // 16
+    var rem = length - full_blocks * 16
+    var fused = False
+    comptime if has_x86_aes_ni() and has_x86_pclmul():
+        if rounds == 10:
+            _x86_gcm_encrypt_fused[10](input_ptr, output_ptr, rk, full_blocks, j0.unsafe_ptr(), gh)
+        elif rounds == 12:
+            _x86_gcm_encrypt_fused[12](input_ptr, output_ptr, rk, full_blocks, j0.unsafe_ptr(), gh)
+        else:
+            _x86_gcm_encrypt_fused[14](input_ptr, output_ptr, rk, full_blocks, j0.unsafe_ptr(), gh)
+        fused = True
+    elif has_arm_crypto():
+        if rounds == 10:
+            _arm_gcm_encrypt_fused[10](input_ptr, output_ptr, rk, full_blocks, j0.unsafe_ptr(), gh)
+        elif rounds == 12:
+            _arm_gcm_encrypt_fused[12](input_ptr, output_ptr, rk, full_blocks, j0.unsafe_ptr(), gh)
+        else:
+            _arm_gcm_encrypt_fused[14](input_ptr, output_ptr, rk, full_blocks, j0.unsafe_ptr(), gh)
+        fused = True
+
+    if not fused:
+        aes_gcm_ctr_kernel(input_ptr, output_ptr, rk, full_blocks, j0.unsafe_ptr(), rounds)
+
+    _gctr_tail(rk, rounds, j0, full_blocks, input_ptr, output_ptr, rem)
+
+    if fused:
+        if rem > 0:
+            gh.update(output_ptr.unsafe_offset(full_blocks * 16), rem)
+    else:
+        gh.update(output_ptr, length)
+
     gh.update_lengths(UInt64(len(aad)) * 8, UInt64(length) * 8)
 
     var ek_j0 = Array[UInt8, 16](fill=0)
@@ -1360,6 +1614,7 @@ def _gcm_core_keyed(
     var t_lo = gh.y_lo ^ load_64be(ek_j0.unsafe_ptr(), 8)
     store_64be(tag.unsafe_ptr(), 0, t_hi)
     store_64be(tag.unsafe_ptr(), 8, t_lo)
+    volatile_wipe(ek_j0.unsafe_ptr(), 16)
 
 
 struct AESGCMContext(Copyable):
@@ -1395,7 +1650,7 @@ struct AESGCMContext(Copyable):
 
     def __deinit__(deinit self):
         volatile_wipe(self._rk.unsafe_ptr(), 60)
-        volatile_wipe(Pointer(to=self._gh0).unsafe_bitcast[UInt64](), 20)
+        self._gh0.wipe()
 
     def encrypt_into(
         self, iv: Span[UInt8, ...], plaintext: Span[UInt8, ...], aad: Span[UInt8, ...],
@@ -1410,20 +1665,18 @@ struct AESGCMContext(Copyable):
             raise Error("AES-GCM ciphertext output is too small")
         if len(tag) < 16:
             raise Error("AES-GCM tag output is too small")
-        var pt_ptr = plaintext.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
-        var rk_ptr = self._rk.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
         var computed_tag = Array[UInt8, 16](fill=0)
         var gh = self._gh0.copy()
 
         try:
-            _gcm_core_keyed(
-                rk_ptr, self._rounds, gh, iv, aad, pt_ptr, ciphertext.unsafe_ptr(), n, computed_tag,
-                ghash_ciphertext=True,
+            _gcm_encrypt_keyed(
+                self._rk.unsafe_ptr(), self._rounds, gh, iv, aad,
+                plaintext.unsafe_ptr(), ciphertext.unsafe_ptr(), n, computed_tag,
             )
             for i in range(16):
                 tag[i] = computed_tag[i]
         finally:
-            volatile_wipe(Pointer(to=gh).unsafe_bitcast[UInt64](), 20)
+            gh.wipe()
             volatile_wipe(computed_tag.unsafe_ptr(), 16)
 
     def encrypt(
@@ -1451,27 +1704,46 @@ struct AESGCMContext(Copyable):
             raise Error("ciphertext too long for AES-GCM")
         if len(plaintext) < n:
             raise Error("AES-GCM plaintext output is too small")
-        var ct_ptr = ciphertext.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
-        var rk_ptr = self._rk.unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
         var computed_tag = Array[UInt8, 16](fill=0)
+        var j0 = Array[UInt8, 16](fill=0)
+        var ek_j0 = Array[UInt8, 16](fill=0)
         var gh = self._gh0.copy()
 
         try:
-            _gcm_core_keyed(
-                rk_ptr, self._rounds, gh, iv, aad, ct_ptr, plaintext.unsafe_ptr(), n, computed_tag,
-                ghash_ciphertext=False,
-            )
-            var diff = UInt8(0)
-            for i in range(16):
-                diff |= computed_tag[i] ^ tag[i]
-            if diff != 0:
-                var pt_ptr = plaintext.unsafe_ptr()
-                for i in range(n):
-                    pt_ptr.unsafe_store[volatile=True](i, UInt8(0))
+            # Verify GHASH tag BEFORE decrypting (NIST SP 800-38D sec. 7.2) so
+            # unauthenticated plaintext is never released and in-place decryption
+            # (ciphertext == plaintext) hashes the ciphertext safely.
+            _derive_j0(gh.h_hi, gh.h_lo, iv, j0)
+            if len(aad) > 0:
+                gh.update(aad.unsafe_ptr(), len(aad))
+            if n > 0:
+                gh.update(ciphertext.unsafe_ptr(), n)
+            gh.update_lengths(UInt64(len(aad)) * 8, UInt64(n) * 8)
+
+            _encrypt_block(self._rk.unsafe_ptr(), self._rounds, j0.unsafe_ptr(), ek_j0.unsafe_ptr())
+            var t_hi = gh.y_hi ^ load_64be(ek_j0.unsafe_ptr(), 0)
+            var t_lo = gh.y_lo ^ load_64be(ek_j0.unsafe_ptr(), 8)
+            store_64be(computed_tag.unsafe_ptr(), 0, t_hi)
+            store_64be(computed_tag.unsafe_ptr(), 8, t_lo)
+
+            if not ct_equal_16(Span[UInt8, ...](computed_tag), tag):
                 return False
+
+            var full_blocks = n // 16
+            var rem = n - full_blocks * 16
+            if full_blocks > 0:
+                aes_gcm_ctr_kernel(
+                    ciphertext.unsafe_ptr(), plaintext.unsafe_ptr(),
+                    self._rk.unsafe_ptr(), full_blocks, j0.unsafe_ptr(), self._rounds,
+                )
+            _gctr_tail(
+                self._rk.unsafe_ptr(), self._rounds, j0, full_blocks,
+                ciphertext.unsafe_ptr(), plaintext.unsafe_ptr(), rem,
+            )
             return True
         finally:
-            volatile_wipe(Pointer(to=gh).unsafe_bitcast[UInt64](), 20)
+            gh.wipe()
+            volatile_wipe(ek_j0.unsafe_ptr(), 16)
             volatile_wipe(computed_tag.unsafe_ptr(), 16)
 
     def decrypt(

@@ -4,7 +4,7 @@ from std.memory import bitcast, Pointer
 from std.bit import byte_swap, rotate_bits_left
 from std.collections import Array
 from std.os import abort
-from std.sys import llvm_intrinsic
+from std.sys import CompilationTarget, llvm_intrinsic
 from std.utils import StaticTuple
 from .aes import _ct_sbox, _ct_ortho, _ctr_write_block
 from .utils import transpose8x8, volatile_wipe
@@ -21,8 +21,8 @@ comptime SIGMA1 = 0xA09E667F3BCC908B
 
 @always_inline
 def _validate_camellia_block_count(num_blocks: Int):
-    if num_blocks < 0:
-        abort("Camellia block count cannot be negative")
+    if num_blocks < 0 or num_blocks > Int.MAX // 16:
+        abort("Camellia block count out of range")
 
 
 comptime SIGMA2 = 0xB67AE8584CAA73B2
@@ -86,8 +86,13 @@ comptime _PRE4_HI = _mk_tbl(_CAM_Q, 0, True, True, 0)
 
 
 @always_inline
+def _has_x86_hw_sbox() -> Bool:
+    return has_x86_aes_ni() and CompilationTarget._has_feature["ssse3"]()
+
+
+@always_inline
 def _has_hw_sbox() -> Bool:
-    return has_arm_crypto() or has_x86_aes_ni()
+    return has_arm_crypto() or _has_x86_hw_sbox()
 
 
 @always_inline
@@ -96,7 +101,7 @@ def _tbl16(table: _U8x16, idx: _U8x16) -> _U8x16:
         return llvm_intrinsic[
             "llvm.aarch64.neon.tbl1.v16i8", _U8x16, has_side_effect=False
         ](table, idx)
-    elif has_x86_aes_ni():
+    elif _has_x86_hw_sbox():
         return llvm_intrinsic[
             "llvm.x86.ssse3.pshuf.b.128", _U8x16, has_side_effect=False
         ](table, idx)
@@ -1097,6 +1102,7 @@ def _camellia_blocks[encrypt: Bool](
             _batch16_hw[encrypt](cipher, sp)
             for j in range((num_blocks - i) * 16):
                 data[unsafe_offset=i * 16 + j] = sp[unsafe_offset=j]
+            volatile_wipe(sp, 256)
     else:
         var i = 0
         while i + 32 <= num_blocks:
@@ -1113,6 +1119,7 @@ def _camellia_blocks[encrypt: Bool](
             _batch[encrypt, 1](cipher, sp)
             for j in range((num_blocks - i) * 16):
                 data[unsafe_offset=i * 16 + j] = sp[unsafe_offset=j]
+            volatile_wipe(sp, 128)
 
 
 def camellia_encrypt_block(

@@ -4,13 +4,22 @@ from std.collections import List
 from std.memory import Pointer
 from std.utils import StaticTuple
 
-from .pbkdf2 import HMACSHA256State, HMACSHA384State
+from .pbkdf2 import HMACSHA256State, HMACSHA384State, _store_state32_be, _store_state64_be
 from .sha2 import (
     SHA256Context, SHA512Context,
-    sha256_update, sha256_final_to_buffer,
-    sha512_update, sha512_final_to_buffer,
+    sha256_update, sha256_final_to_buffer, sha256_transform_blocks,
+    sha512_update, sha512_final_to_buffer, sha512_transform_blocks,
 )
 from .utils import StackBuffer, volatile_wipe
+
+
+@always_inline
+def _spans_overlap(a: Span[UInt8, ...], b: Span[UInt8, ...]) -> Bool:
+    if len(a) == 0 or len(b) == 0:
+        return False
+    var a_start = Int(a.unsafe_ptr())
+    var b_start = Int(b.unsafe_ptr())
+    return a_start < b_start + len(b) and b_start < a_start + len(a)
 
 
 comptime _SHA256_LEN = 32
@@ -24,6 +33,22 @@ comptime _TLS13_LABEL_PREFIX = StaticTuple[UInt8, 6](0x74, 0x6C, 0x73, 0x31, 0x3
 
 
 @always_inline
+def _hmac_sha256_outer(
+    ref hmac: HMACSHA256State,
+    mut inner_hash: SHA256Context,
+    output: Pointer[mut=True, UInt8, _, address_space=_],
+):
+    var block = StackBuffer[UInt8, _SHA256_BLOCK](fill=0)
+    sha256_final_to_buffer(inner_hash, block.ptr())
+    block[32] = 0x80
+    block[62] = 0x03
+    var outer = hmac.outer_state
+    sha256_transform_blocks(outer, block.ptr(), 1)
+    _store_state32_be(output, outer)
+    volatile_wipe(block.ptr(), _SHA256_BLOCK)
+
+
+@always_inline
 def _hmac_sha256_parts(
     ref hmac: HMACSHA256State, first: Span[UInt8, ...], second: Span[UInt8, ...],
     output: Pointer[mut=True, UInt8, _, address_space=_],
@@ -32,17 +57,7 @@ def _hmac_sha256_parts(
     inner_hash.count = UInt64(_SHA256_BLOCK * 8)
     sha256_update(inner_hash, first)
     sha256_update(inner_hash, second)
-    var inner_digest = StackBuffer[UInt8, _SHA256_LEN](fill=0)
-    sha256_final_to_buffer(inner_hash, inner_digest.ptr())
-
-    var outer_hash = SHA256Context(hmac.outer_state)
-    outer_hash.count = UInt64(_SHA256_BLOCK * 8)
-    sha256_update(
-        outer_hash,
-        Span[UInt8, ...](unsafe_ptr=inner_digest.ptr(), length=_SHA256_LEN),
-    )
-    sha256_final_to_buffer(outer_hash, output)
-    volatile_wipe(inner_digest.ptr(), _SHA256_LEN)
+    _hmac_sha256_outer(hmac, inner_hash, output)
 
 
 @always_inline
@@ -56,17 +71,28 @@ def _hmac_sha256_parts(
     sha256_update(inner_hash, first)
     sha256_update(inner_hash, second)
     sha256_update(inner_hash, third)
-    var inner_digest = StackBuffer[UInt8, _SHA256_LEN](fill=0)
-    sha256_final_to_buffer(inner_hash, inner_digest.ptr())
+    _hmac_sha256_outer(hmac, inner_hash, output)
 
-    var outer_hash = SHA256Context(hmac.outer_state)
-    outer_hash.count = UInt64(_SHA256_BLOCK * 8)
-    sha256_update(
-        outer_hash,
-        Span[UInt8, ...](unsafe_ptr=inner_digest.ptr(), length=_SHA256_LEN),
-    )
-    sha256_final_to_buffer(outer_hash, output)
-    volatile_wipe(inner_digest.ptr(), _SHA256_LEN)
+
+@always_inline
+def _hmac_sha384_outer(
+    ref hmac: HMACSHA384State,
+    mut inner_hash: SHA512Context,
+    output: Pointer[mut=True, UInt8, _, address_space=_],
+):
+    var block = StackBuffer[UInt8, _SHA384_BLOCK](fill=0)
+    sha512_final_to_buffer(inner_hash, block.ptr())
+    for i in range(48, 64):
+        block[i] = 0
+    block[48] = 0x80
+    block[126] = 0x05
+    block[127] = 0x80
+    var outer = hmac.outer_state
+    sha512_transform_blocks(outer, block.ptr(), 1)
+    _store_state64_be(block.ptr(), outer)
+    for i in range(_SHA384_LEN):
+        output.unsafe_store(i, block[i])
+    volatile_wipe(block.ptr(), _SHA384_BLOCK)
 
 
 @always_inline
@@ -74,23 +100,11 @@ def _hmac_sha384_parts(
     ref hmac: HMACSHA384State, first: Span[UInt8, ...], second: Span[UInt8, ...],
     output: Pointer[mut=True, UInt8, _, address_space=_],
 ):
-    var digest_buffer = StackBuffer[UInt8, 64](fill=0)
     var inner_hash = SHA512Context(hmac.inner_state)
     inner_hash.count_low = UInt64(_SHA384_BLOCK * 8)
     sha512_update(inner_hash, first)
     sha512_update(inner_hash, second)
-    sha512_final_to_buffer(inner_hash, digest_buffer.ptr())
-
-    var outer_hash = SHA512Context(hmac.outer_state)
-    outer_hash.count_low = UInt64(_SHA384_BLOCK * 8)
-    sha512_update(
-        outer_hash,
-        Span[UInt8, ...](unsafe_ptr=digest_buffer.ptr(), length=_SHA384_LEN),
-    )
-    sha512_final_to_buffer(outer_hash, digest_buffer.ptr())
-    for i in range(_SHA384_LEN):
-        output.unsafe_store(i, digest_buffer[i])
-    volatile_wipe(digest_buffer.ptr(), 64)
+    _hmac_sha384_outer(hmac, inner_hash, output)
 
 
 @always_inline
@@ -99,24 +113,12 @@ def _hmac_sha384_parts(
     third: Span[UInt8, ...],
     output: Pointer[mut=True, UInt8, _, address_space=_],
 ):
-    var digest_buffer = StackBuffer[UInt8, 64](fill=0)
     var inner_hash = SHA512Context(hmac.inner_state)
     inner_hash.count_low = UInt64(_SHA384_BLOCK * 8)
     sha512_update(inner_hash, first)
     sha512_update(inner_hash, second)
     sha512_update(inner_hash, third)
-    sha512_final_to_buffer(inner_hash, digest_buffer.ptr())
-
-    var outer_hash = SHA512Context(hmac.outer_state)
-    outer_hash.count_low = UInt64(_SHA384_BLOCK * 8)
-    sha512_update(
-        outer_hash,
-        Span[UInt8, ...](unsafe_ptr=digest_buffer.ptr(), length=_SHA384_LEN),
-    )
-    sha512_final_to_buffer(outer_hash, digest_buffer.ptr())
-    for i in range(_SHA384_LEN):
-        output.unsafe_store(i, digest_buffer[i])
-    volatile_wipe(digest_buffer.ptr(), 64)
+    _hmac_sha384_outer(hmac, inner_hash, output)
 
 
 @always_inline
@@ -156,6 +158,8 @@ def hkdf_expand_sha256_into(
         raise Error("HKDF-SHA256 output length must not exceed 8160 bytes")
     if length == 0:
         return
+    if _spans_overlap(output, info):
+        raise Error("HKDF-SHA256 output must not alias info")
 
     var hmac = HMACSHA256State(prk)
     var previous = StackBuffer[UInt8, _SHA256_LEN](fill=0)
@@ -216,6 +220,8 @@ def tls12_prf_sha256_into(
     var length = len(output)
     if length == 0:
         return
+    if _spans_overlap(output, label) or _spans_overlap(output, seed):
+        raise Error("TLS 1.2 PRF output must not alias label or seed")
 
     var hmac = HMACSHA256State(secret)
     var chain = StackBuffer[UInt8, _SHA256_LEN](fill=0)
@@ -271,6 +277,8 @@ def tls12_prf_sha384_into(
     var length = len(output)
     if length == 0:
         return
+    if _spans_overlap(output, label) or _spans_overlap(output, seed):
+        raise Error("TLS 1.2 PRF output must not alias label or seed")
 
     var hmac = HMACSHA384State(secret)
     var chain = StackBuffer[UInt8, _SHA384_LEN](fill=0)
@@ -343,12 +351,10 @@ def tls13_hkdf_expand_label_sha256_into(
     for i in range(len(context)):
         info.push_unchecked(context[i])
 
-    hkdf_expand_sha256_into(
-        secret,
-        Span[UInt8, ...](unsafe_ptr=info.ptr(), length=info.len()),
-        output,
-    )
-    volatile_wipe(info.ptr(), info.len())
+    try:
+        hkdf_expand_sha256_into(secret, info.as_span(), output)
+    finally:
+        volatile_wipe(info.ptr(), _TLS13_HKDF_LABEL_MAX)
 
 
 def tls13_hkdf_expand_label_sha256(

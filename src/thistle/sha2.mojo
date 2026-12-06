@@ -284,6 +284,8 @@ def sha256_transform_blocks(
 def sha256_transform(
     state: SIMD[DType.uint32, 8], block: Span[UInt8, ...]
 ) -> SIMD[DType.uint32, 8]:
+    if len(block) < 64:
+        abort("SHA-256 transform requires at least 64 bytes")
     var s = state
     sha256_transform_blocks(s, block.unsafe_ptr(), 1)
     return s
@@ -538,6 +540,8 @@ def sha512_transform_blocks(
 def sha512_transform(
     state: SIMD[DType.uint64, 8], block: Span[UInt8, ...]
 ) -> SIMD[DType.uint64, 8]:
+    if len(block) < 128:
+        abort("SHA-512 transform requires at least 128 bytes")
     var s = state
     sha512_transform_blocks(s, block.unsafe_ptr(), 1)
     return s
@@ -576,7 +580,9 @@ def sha512_update(mut ctx: SHA512Context, data: Span[UInt8, ...]):
         sha512_transform_blocks(ctx.state, data.unsafe_ptr().unsafe_offset(i), nblocks)
 
         var old_low = ctx.count_low
-        ctx.count_low += UInt64(nblocks) * 1024
+        var bits_low = UInt64(nblocks) << 10
+        ctx.count_low += bits_low
+        ctx.count_high += UInt64(nblocks) >> 54
         if ctx.count_low < old_low:
             ctx.count_high += 1
 

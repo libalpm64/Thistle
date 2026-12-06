@@ -9,9 +9,10 @@ from std.sys import (
     inlined_assembly,
     CompilationTarget, prefetch, PrefetchOptions
 )
+from std.os import abort
 from std.utils import StaticTuple
-from .sha2 import SHA256_IV, sha256_transform
-from .utils import StackBuffer
+from .sha2 import SHA256_IV, sha256_transform, sha512_transform_blocks
+from .utils import StackBuffer, volatile_wipe
 
 comptime SIMD128 = SIMD[DType.uint32, 4]
 comptime PAL_0 = 1
@@ -129,6 +130,8 @@ def prefetch_next_block(ptr: Pointer[mut=False, UInt8, _, address_space=_]):
 
 
 def sha256ni_transform(state: SIMD[DType.uint32, 8], block: Span[UInt8, ...]) -> SIMD[DType.uint32, 8]:
+    if len(block) < 64:
+        abort("SHA-256 block must be at least 64 bytes")
     # Fall back to the portable SHA-256 transform when the target lacks SHA
     # instructions.
     comptime if CompilationTarget.is_x86() and CompilationTarget._has_feature["sse"]() and CompilationTarget._has_feature["sha"]():
@@ -239,6 +242,12 @@ struct SHA256NIContext:
         self.buffer = StackBuffer[UInt8, 64](fill=0)
         self.buffer_len = 0
 
+    def __deinit__(deinit self):
+        volatile_wipe(Pointer(to=self.state).unsafe_bitcast[UInt32](), 8)
+        volatile_wipe(self.buffer.ptr(), 64)
+        Pointer(to=self.count).unsafe_store[volatile=True](0, UInt64(0))
+        Pointer(to=self.buffer_len).unsafe_store[volatile=True](0, 0)
+
 
 def sha256ni_hash(data: Span[UInt8, ...]) -> List[UInt8]:
     var ctx = SHA256NIContext()
@@ -246,19 +255,11 @@ def sha256ni_hash(data: Span[UInt8, ...]) -> List[UInt8]:
     var i = 0
     var total_len = len(data)
 
-    comptime if CompilationTarget.is_x86():
-        var nblocks = total_len // 64
-        if nblocks > 0:
-            sha256ni_transform_blocks(ctx.state, data.unsafe_ptr(), nblocks)
-            ctx.count = UInt64(nblocks) * 512
-            i = nblocks * 64
-    else:
-        while i + 64 <= total_len:
-            if i + 64 < total_len:
-                prefetch_next_block(data.unsafe_ptr().unsafe_offset(i))
-            ctx.state = sha256ni_transform(ctx.state, data[i:i+64])
-            ctx.count += 512
-            i += 64
+    var nblocks = total_len // 64
+    if nblocks > 0:
+        sha256ni_transform_blocks(ctx.state, data.unsafe_ptr(), nblocks)
+        ctx.count = UInt64(nblocks) * 512
+        i = nblocks * 64
 
     if i < total_len:
         var remaining = total_len - i
@@ -478,8 +479,12 @@ def sha512ni_transform_blocks(
     nblocks: Int
 ):
     """Hash with ARM SHA-512 instructions while DIT is enabled; restore the prior DIT state on
-    exit.
+    exit. Falls back to portable SHA-512 when ARM SHA-512 instructions are unavailable.
     """
+    comptime if not (CompilationTarget.has_neon() and CompilationTarget._has_feature["sha3"]() and not CompilationTarget.is_x86()):
+        sha512_transform_blocks(state, data, nblocks)
+        return
+
     var previous_dit = _sha512_dit_begin()
     var ab = SIMD64x2(state[0], state[1])
     var cd = SIMD64x2(state[2], state[3])

@@ -1,7 +1,9 @@
 """BLAKE2b hashing and keyed authentication (RFC 7693)."""
 
-from std.collections import List
+from std.bit import rotate_bits_right
+from std.collections import List, Array
 from std.memory import Pointer, unsafe_memset_zero
+from std.os import abort
 from .utils import bytes_to_hex, string_to_bytes, volatile_wipe
 
 comptime BLAKE2B_IV = SIMD[DType.uint64, 8](
@@ -33,7 +35,7 @@ comptime SIGMA = (
 
 @always_inline
 def rotr64[n: Int](x: UInt64) -> UInt64:
-    return (x >> UInt64(n)) | (x << UInt64(64 - n))
+    return rotate_bits_right[n](x)
 
 
 @always_inline
@@ -54,7 +56,6 @@ def _mload(m: Pointer[mut=False, UInt8, _, address_space=_], i: Int) -> UInt64:
     return (m.unsafe_offset(i * 8)).unsafe_bitcast[UInt64]().unsafe_load[width=1, alignment=1]()
 
 
-# fmt: off
 @always_inline
 def round_fn[r: Int](
     mut v0: UInt64, mut v1: UInt64, mut v2: UInt64, mut v3: UInt64,
@@ -76,7 +77,8 @@ def round_fn[r: Int](
     v3, v4, v9, v14 = g(v3, v4, v9, v14, _mload(m, Int(s[14])), _mload(m, Int(s[15])))
 
     return (v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
-# fmt: on
+
+
 struct Blake2b:
     """Streaming BLAKE2b with 128-byte blocks and configurable digest length (RFC 7693, sec. 3)."""
     var h: SIMD[DType.uint64, 8]
@@ -86,10 +88,7 @@ struct Blake2b:
     var buffer_len: Int
     var out_len: Int
     var key_len: Int
-
-    @always_inline
-    def _buf_ptr(mut self) -> Pointer[UInt8, MutAnyOrigin]:
-        return self.buffer.unsafe_ptr().unsafe_bitcast[UInt8]().unsafe_origin_cast[MutAnyOrigin]()
+    var finalized: Bool
 
     def __init__(out self, out_len: Int = 64) raises:
         if out_len < 1 or out_len > 64:
@@ -101,6 +100,7 @@ struct Blake2b:
         self.t_high = 0
         self.buffer = Array[UInt64, 16](fill=0)
         self.buffer_len = 0
+        self.finalized = False
 
         var p0: UInt64 = 0x01010000
         p0 |= UInt64(self.key_len) << 8
@@ -120,6 +120,7 @@ struct Blake2b:
         self.t_high = 0
         self.buffer = Array[UInt64, 16](fill=0)
         self.buffer_len = 0
+        self.finalized = False
 
         var p0: UInt64 = 0x01010000
         p0 |= UInt64(self.key_len) << 8
@@ -140,6 +141,7 @@ struct Blake2b:
         self.buffer_len = move.buffer_len
         self.out_len = move.out_len
         self.key_len = move.key_len
+        self.finalized = move.finalized
 
     def __deinit__(deinit self):
         Pointer(to=self.h).unsafe_bitcast[UInt64]().unsafe_store[volatile=True](
@@ -153,19 +155,18 @@ struct Blake2b:
         if self.t_low < 128:
             self.t_high += 1
 
-    # fmt: off
-    # Compression holds the chaining state in locals across contiguous full blocks.
     @no_inline
-    def _compress_blocks(
-        mut self, data: Pointer[mut=False, UInt8, _, address_space=_],
-        nblocks: Int, is_last: Bool
+    @staticmethod
+    def _compress_blocks_raw(
+        mut h_state: SIMD[DType.uint64, 8],
+        mut t_low: UInt64,
+        mut t_high: UInt64,
+        data: Pointer[mut=False, UInt8, _, address_space=_],
+        nblocks: Int,
+        is_last: Bool,
     ):
-        var h = self.h
-        var t_low = self.t_low
-        var t_high = self.t_high
-
+        var h = h_state
         for blk in range(nblocks):
-            # t_low/t_high enter with block zero's byte count; later blocks advance by 128 bytes.
             if blk > 0:
                 t_low += 128
                 if t_low < 128:
@@ -206,20 +207,25 @@ struct Blake2b:
             h[6] ^= v6 ^ v14
             h[7] ^= v7 ^ v15
 
-        self.h = h
-        self.t_low = t_low
-        self.t_high = t_high
+        h_state = h
+
+    def _compress_blocks(
+        mut self, data: Pointer[mut=False, UInt8, _, address_space=_],
+        nblocks: Int, is_last: Bool
+    ):
+        Blake2b._compress_blocks_raw(self.h, self.t_low, self.t_high, data, nblocks, is_last)
 
     def compress(mut self, m: Pointer[mut=False, UInt8, _, address_space=_], is_last: Bool):
         self._compress_blocks(m, 1, is_last)
 
-    # fmt: on
     def update(mut self, data: Span[UInt8, ...]):
+        if self.finalized:
+            abort("BLAKE2b context cannot be updated after finalization")
         var total = len(data)
         if total == 0:
             return
         var data_ptr = data.unsafe_ptr()
-        var buf = self._buf_ptr()
+        var buf = self.buffer.unsafe_ptr().unsafe_bitcast[UInt8]()
         var i = 0
 
         if self.buffer_len > 0:
@@ -234,13 +240,17 @@ struct Blake2b:
             if i == total:
                 return
             self._inc_counter()
-            self._compress_blocks(buf, 1, False)
+            Blake2b._compress_blocks_raw(
+                self.h, self.t_low, self.t_high, buf.unsafe_mut_cast[False](), 1, False
+            )
             self.buffer_len = 0
 
         var nblocks = (total - i - 1) // 128 if total - i > 128 else 0
         if nblocks > 0:
             self._inc_counter()
-            self._compress_blocks(data_ptr.unsafe_offset(i), nblocks, False)
+            Blake2b._compress_blocks_raw(
+                self.h, self.t_low, self.t_high, data_ptr.unsafe_offset(i), nblocks, False
+            )
             i += nblocks * 128
 
         var remaining = total - i
@@ -251,16 +261,22 @@ struct Blake2b:
     def _finalize_into_unchecked(
         mut self, output: Pointer[mut=True, UInt8, _, address_space=_]
     ):
+        if self.finalized:
+            abort("BLAKE2b context has already been finalized")
+        self.finalized = True
         var old_low = self.t_low
         self.t_low += UInt64(self.buffer_len)
         if self.t_low < old_low:
             self.t_high += 1
 
+        var buf = self.buffer.unsafe_ptr().unsafe_bitcast[UInt8]()
         if self.buffer_len < 128:
-            unsafe_memset_zero(self._buf_ptr().unsafe_offset(self.buffer_len), 128 - self.buffer_len)
+            unsafe_memset_zero(buf.unsafe_offset(self.buffer_len), 128 - self.buffer_len)
             self.buffer_len = 128
 
-        self.compress(self._buf_ptr(), True)
+        Blake2b._compress_blocks_raw(
+            self.h, self.t_low, self.t_high, buf.unsafe_mut_cast[False](), 1, True
+        )
 
         if self.out_len == 64:
             output.unsafe_bitcast[UInt64]().unsafe_store[width=8, alignment=1](0, self.h)

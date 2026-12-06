@@ -10,10 +10,23 @@ from std.builtin.globals import global_constant
 from std.memory import unsafe_memset_zero
 from std.os import abort
 from .sha3 import (
-    SHA3Context, sha3_update, shake_final, shake128, shake256, shake256_into
+    SHA3Context,
+    sha3_update,
+    shake_advance,
+    shake_final,
+    shake_finalize,
+    shake_squeeze_prefix_into,
+    shake256,
+    shake256_into,
 )
 from .random import random_bytes
-from .utils import StackBuffer, volatile_wipe, zero_list_u8, zero_stack_u8
+from .utils import (
+    StackBuffer,
+    ct_barrier_u64,
+    volatile_wipe,
+    zero_list_u8,
+    zero_stack_u8,
+)
 
 comptime MLDSA44_PUBLICKEYBYTES = 1312
 comptime MLDSA44_SECRETKEYBYTES = 2560
@@ -301,12 +314,6 @@ def _zero_dsa_hint_vec(mut h: DSAHintVec):
         ptr.unsafe_store[volatile=True](i, UInt8(0))
 
 
-def _zero_dsa_ch(mut ch: Array[UInt8, MLDSA_CRHBYTES]):
-    var ptr = ch.unsafe_ptr()
-    for i in range(MLDSA_CRHBYTES):
-        ptr.unsafe_store[volatile=True](i, UInt8(0))
-
-
 def _zero_poly_vec(count: Int) -> List[List[UInt32]]:
     var v = List[List[UInt32]](capacity=count)
     for _ in range(count):
@@ -322,7 +329,9 @@ def _copy_bytes(src: Span[UInt8, ...]) -> List[UInt8]:
 
 
 def _slice_bytes(src: Span[UInt8, ...], start: Int, count: Int) -> List[UInt8]:
-    return _copy_bytes(src.unsafe_subspan(offset=start, length=count))
+    if start < 0 or count < 0 or start + count > len(src):
+        abort("ML-DSA slice out of bounds")
+    return _copy_bytes(src[start : start + count])
 
 
 def _append_bytes(mut out: List[UInt8], src: Span[UInt8, ...]):
@@ -339,7 +348,7 @@ def _append_bytes_stack(mut out: StackBuffer[UInt8, ...], src: Span[UInt8, ...])
 
 @always_inline
 def _ct_bool_to_u32(b: Bool) -> UInt32:
-    return UInt32(Int(b))
+    return UInt32(ct_barrier_u64(UInt64(Int(b))))
 
 # Volatile stores preserve the wipe against dead-store elimination.
 
@@ -434,8 +443,9 @@ def _field_reduce_once_v(a: _U32v) -> _U32v:
 
 @always_inline
 def _montgomery_reduce_v(x: _U64v) -> _U32v:
-    var t = x.cast[DType.uint32]() * _U32v(Q_NEG_INV)
-    var u = ((x + t.cast[DType.uint64]() * _U64v(UInt64(Q))) >> 32).cast[DType.uint32]()
+    var mask = _U64v(0xFFFFFFFF)
+    var t = ((x & mask) * _U64v(UInt64(Q_NEG_INV))) & mask
+    var u = ((x + t * _U64v(UInt64(Q))) >> 32).cast[DType.uint32]()
     return _field_reduce_once_v(u)
 
 
@@ -461,41 +471,70 @@ def _abs_i32(x: Int32) -> UInt32:
     return UInt32((x ^ mask) - mask)
 
 
-def _poly_add_into(mut r: List[UInt32], b: List[UInt32]):
-    var rp = r.unsafe_ptr()
-    var bp = b.unsafe_ptr()
+@always_inline
+def _poly_add_ptrs(
+    r: Pointer[mut=True, UInt32, _, address_space=_],
+    b: Pointer[mut=False, UInt32, _, address_space=_],
+):
     var i = 0
     while i < N:
-        rp.unsafe_store(
+        r.unsafe_store(
             i,
             _field_reduce_once_v(
-                rp.unsafe_load[width=_VW](i) + bp.unsafe_load[width=_VW](i)
+                r.unsafe_load[width=_VW](i) + b.unsafe_load[width=_VW](i)
             ),
         )
         i += _VW
 
 
+@always_inline
+def _poly_sub_ptrs(
+    r: Pointer[mut=True, UInt32, _, address_space=_],
+    b: Pointer[mut=False, UInt32, _, address_space=_],
+):
+    var i = 0
+    while i < N:
+        r.unsafe_store(
+            i,
+            _field_reduce_once_v(
+                r.unsafe_load[width=_VW](i) - b.unsafe_load[width=_VW](i) + _U32v(Q)
+            ),
+        )
+        i += _VW
+
+
+def _poly_add_into(mut r: List[UInt32], b: List[UInt32]):
+    if len(r) < N or len(b) < N:
+        abort("ML-DSA polynomial too short")
+    _poly_add_ptrs(r.unsafe_ptr(), b.unsafe_ptr())
+
+
 def _dsa_poly_add_into(mut r: DSAPoly, b: DSAPoly):
-    for i in range(N):
-        r[i] = _field_add(r[i], b[i])
+    _poly_add_ptrs(r.unsafe_ptr(), b.unsafe_ptr())
 
 
 def _poly_sub_into(mut r: List[UInt32], b: List[UInt32]):
-    for i in range(N):
-        r[i] = _field_sub(r[i], b[i])
+    if len(r) < N or len(b) < N:
+        abort("ML-DSA polynomial too short")
+    _poly_sub_ptrs(r.unsafe_ptr(), b.unsafe_ptr())
 
 
 def _dsa_poly_sub_into(mut r: DSAPoly, b: DSAPoly):
-    for i in range(N):
-        r[i] = _field_sub(r[i], b[i])
+    _poly_sub_ptrs(r.unsafe_ptr(), b.unsafe_ptr())
 
 
 def _dsa_copy_poly_into(mut r: DSAPoly, a: DSAPoly):
-    for i in range(N):
-        r[i] = a[i]
+    var rp = r.unsafe_ptr()
+    var ap = a.unsafe_ptr()
+    var i = 0
+    while i < N:
+        rp.unsafe_store(i, ap.unsafe_load[width=_VW](i))
+        i += _VW
 
 
 def _ntt_mul_into(mut r: List[UInt32], a: List[UInt32], b: List[UInt32]):
+    if len(r) < N or len(a) < N or len(b) < N:
+        abort("ML-DSA polynomial too short")
     _ntt_mul_ptrs(r.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
 
 
@@ -511,16 +550,82 @@ def _ntt_mul_ptrs(
         i += _VW
 
 
+@always_inline
+def _ntt_mul_add_ptrs(
+    acc: Pointer[mut=True, UInt32, _, address_space=_],
+    a: Pointer[mut=False, UInt32, _, address_space=_],
+    b: Pointer[mut=False, UInt32, _, address_space=_],
+):
+    var i = 0
+    while i < N:
+        var prod = _montgomery_mul_v(
+            a.unsafe_load[width=_VW](i), b.unsafe_load[width=_VW](i)
+        )
+        acc.unsafe_store(i, _field_reduce_once_v(acc.unsafe_load[width=_VW](i) + prod))
+        i += _VW
+
+
+@always_inline
+def _ntt_mul_sub_ptrs(
+    acc: Pointer[mut=True, UInt32, _, address_space=_],
+    a: Pointer[mut=False, UInt32, _, address_space=_],
+    b: Pointer[mut=False, UInt32, _, address_space=_],
+):
+    var i = 0
+    while i < N:
+        var prod = _montgomery_mul_v(
+            a.unsafe_load[width=_VW](i), b.unsafe_load[width=_VW](i)
+        )
+        acc.unsafe_store(
+            i, _field_reduce_once_v(acc.unsafe_load[width=_VW](i) - prod + _U32v(Q))
+        )
+        i += _VW
+
+
 def _dsa_ntt_mul_into(mut r: DSAPoly, a: DSAPoly, b: DSAPoly):
     _ntt_mul_ptrs(r.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
 
 
 def _dsa_ntt_mul_into(mut r: DSAPoly, a: List[UInt32], b: DSAPoly):
+    if len(a) < N:
+        abort("ML-DSA polynomial too short")
     _ntt_mul_ptrs(r.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
 
 
 def _dsa_ntt_mul_into(mut r: DSAPoly, a: DSAPoly, b: List[UInt32]):
+    if len(b) < N:
+        abort("ML-DSA polynomial too short")
     _ntt_mul_ptrs(r.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
+
+
+def _dsa_ntt_mul_into(mut r: DSAPoly, a: List[UInt32], b: List[UInt32]):
+    if len(a) < N or len(b) < N:
+        abort("ML-DSA polynomial too short")
+    _ntt_mul_ptrs(r.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
+
+
+def _dsa_ntt_mul_add_into(mut acc: DSAPoly, a: List[UInt32], b: DSAPoly):
+    if len(a) < N:
+        abort("ML-DSA polynomial too short")
+    _ntt_mul_add_ptrs(acc.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
+
+
+def _dsa_ntt_mul_add_into(mut acc: DSAPoly, a: List[UInt32], b: List[UInt32]):
+    if len(a) < N or len(b) < N:
+        abort("ML-DSA polynomial too short")
+    _ntt_mul_add_ptrs(acc.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
+
+
+def _dsa_ntt_mul_sub_into(mut acc: DSAPoly, a: DSAPoly, b: List[UInt32]):
+    if len(b) < N:
+        abort("ML-DSA polynomial too short")
+    _ntt_mul_sub_ptrs(acc.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
+
+
+def _ntt_mul_add_into(mut acc: List[UInt32], a: List[UInt32], b: List[UInt32]):
+    if len(acc) < N or len(a) < N or len(b) < N:
+        abort("ML-DSA polynomial too short")
+    _ntt_mul_add_ptrs(acc.unsafe_ptr(), a.unsafe_ptr(), b.unsafe_ptr())
 
 
 def _ntt_inplace(mut f: List[UInt32]):
@@ -533,13 +638,13 @@ def _ntt_inplace(mut f: List[UInt32]):
 def _ntt_ptr(p: Pointer[mut=True, UInt32, _, address_space=_]):
     """Apply the eight-layer NTT with scalar and SIMD butterflies (FIPS 204, Algorithm 41)."""
     var m = 0
-    var length = 128
-    while length >= 1:
+    comptime for stage in range(8):
+        comptime length = 128 >> stage
         var start = 0
         while start < 256:
             m += 1
             var zeta = _zeta(m)
-            if length >= _VW:
+            comptime if length >= _VW:
                 var zv = _U32v(zeta).cast[DType.uint64]()
                 var j = start
                 while j < start + length:
@@ -559,7 +664,6 @@ def _ntt_ptr(p: Pointer[mut=True, UInt32, _, address_space=_]):
                     p.unsafe_store(j, _field_add(a, t))
                     j += 1
             start += 2 * length
-        length //= 2
 
 
 def _dsa_ntt_inplace(mut f: DSAPoly):
@@ -581,13 +685,13 @@ def _inverse_ntt_inplace(mut f: List[UInt32]):
 def _inverse_ntt_ptr(p: Pointer[mut=True, UInt32, _, address_space=_]):
     """Apply the inverse NTT (FIPS 204, Algorithm 42), using Montgomery-scaled factor 16382."""
     var m = 255
-    var length = 1
-    while length < 256:
+    comptime for stage in range(8):
+        comptime length = 1 << stage
         var start = 0
         while start < 256:
             var zeta = _zeta(m)
             m -= 1
-            if length >= _VW:
+            comptime if length >= _VW:
                 var zv = _U32v(zeta).cast[DType.uint64]()
                 var j = start
                 while j < start + length:
@@ -610,7 +714,6 @@ def _inverse_ntt_ptr(p: Pointer[mut=True, UInt32, _, address_space=_]):
                     p.unsafe_store(j + length, _montgomery_mul_sub(zeta, b, a))
                     j += 1
             start += 2 * length
-        length *= 2
     var i = 0
     while i < N:
         p.unsafe_store(i, _montgomery_mul_v(p.unsafe_load[width=_VW](i), _U32v(16382)))
@@ -626,30 +729,25 @@ def _inverse_ntt(var f: List[UInt32]) -> List[UInt32]:
     return f^
 
 
-def _shake128_expand(seed: Span[UInt8, ...], out_len: Int) -> List[UInt8]:
-    return shake128(seed, out_len)
-
-
-def _shake256_expand(seed: Span[UInt8, ...], out_len: Int) -> List[UInt8]:
-    return shake256(seed, out_len)
-
-
 def _sample_ntt(rho: Span[UInt8, ...], s: UInt8, r: UInt8) raises -> List[UInt32]:
     var input = StackBuffer[UInt8, 34]()
     _append_bytes_stack(input, rho)
     input.push_unchecked(s)
     input.push_unchecked(r)
 
-    var out_len = 840
-    while True:
-        var buf = _shake128_expand(Span[UInt8, ...](unsafe_ptr=input.ptr(), length=input.len()), out_len)
-        var a = List[UInt32](unsafe_uninit_length=N)
-        var ap = a.unsafe_ptr()
-        var bp = buf.unsafe_ptr()
-        var n = 0
+    var ctx = SHA3Context(1344)
+    sha3_update(ctx, input.as_span())
+    shake_finalize(ctx)
+
+    var buf = StackBuffer[UInt8, 168]()
+    var a = List[UInt32](unsafe_uninit_length=N)
+    var ap = a.unsafe_ptr()
+    var n = 0
+    while n < N:
+        shake_squeeze_prefix_into(ctx, buf, 168)
+        var bp = buf.ptr()
         var off = 0
-        var limit = len(buf) - 2
-        while off < limit and n < N:
+        while off < 168 and n < N:
             var v = (
                 UInt32(bp[unsafe_offset=off])
                 | (UInt32(bp[unsafe_offset=off + 1]) << 8)
@@ -659,9 +757,9 @@ def _sample_ntt(rho: Span[UInt8, ...], s: UInt8, r: UInt8) raises -> List[UInt32
             if v < Q:
                 ap[unsafe_offset=n] = _field_to_montgomery_unchecked(v)
                 n += 1
-        if n == N:
-            return a^
-        out_len += 168
+        if n < N:
+            shake_advance(ctx)
+    return a^
 
 
 def _coeff_from_half_byte(b: UInt8, p: MLDSAParams) -> Tuple[UInt32, Bool]:
@@ -684,85 +782,77 @@ def _sample_bounded_poly(rho: Span[UInt8, ...], r: UInt8, p: MLDSAParams) -> Lis
     input.push_unchecked(r)
     input.push_unchecked(0)
 
-    var out_len = 272
-    while True:
-        var buf = _shake256_expand(Span[UInt8, ...](unsafe_ptr=input.ptr(), length=input.len()), out_len)
-        var a = List[UInt32](capacity=N)
-        for i in range(len(buf)):
-            var z0 = buf[i] & 0x0F
-            var z1 = buf[i] >> 4
-            var c0 = _coeff_from_half_byte(z0, p)
+    var ctx = SHA3Context(1088)
+    sha3_update(ctx, input.as_span())
+    zero_stack_u8(input)
+    shake_finalize(ctx)
+
+    var buf = StackBuffer[UInt8, 136]()
+    var a = List[UInt32](unsafe_uninit_length=N)
+    var ap = a.unsafe_ptr()
+    var n = 0
+    while n < N:
+        shake_squeeze_prefix_into(ctx, buf, 136)
+        var bp = buf.ptr()
+        var i = 0
+        while i < 136 and n < N:
+            var byte = bp[unsafe_offset=i]
+            var c0 = _coeff_from_half_byte(byte & 0x0F, p)
             if c0[1]:
-                a.append(c0[0])
-                if len(a) == N:
-                    return a^
-            var c1 = _coeff_from_half_byte(z1, p)
+                ap[unsafe_offset=n] = c0[0]
+                n += 1
+                if n == N:
+                    break
+            var c1 = _coeff_from_half_byte(byte >> 4, p)
             if c1[1]:
-                a.append(c1[0])
-                if len(a) == N:
-                    return a^
-        out_len += 136
+                ap[unsafe_offset=n] = c1[0]
+                n += 1
+            i += 1
+        if n < N:
+            shake_advance(ctx)
+    zero_stack_u8(buf)
+    return a^
 
 
-def _sample_in_ball(rho: Span[UInt8, ...], p: MLDSAParams) -> List[UInt32]:
-    var out_len = 136
-    while True:
-        var buf = _shake256_expand(rho, out_len)
-        var c = _zero_poly()
-        var off = 8
-        var ok = True
-        for i in range(256 - p.tau, 256):
-            while True:
-                if off >= len(buf):
-                    ok = False
-                    break
-                var j = buf[off]
-                off += 1
-                if j <= UInt8(i):
-                    c[i] = c[Int(j)]
-                    var bit_idx = i + p.tau - 256
-                    var bit = (buf[bit_idx // 8] >> UInt8(bit_idx % 8)) & 1
-                    if bit == 0:
-                        c[Int(j)] = ONE
-                    else:
-                        c[Int(j)] = MINUS_ONE
-                    break
-            if not ok:
+def _sample_in_ball_ptr(
+    c: Pointer[mut=True, UInt32, _, address_space=_],
+    rho: Span[UInt8, ...],
+    p: MLDSAParams,
+):
+    var ctx = SHA3Context(1088)
+    sha3_update(ctx, rho)
+    shake_finalize(ctx)
+
+    var buf = StackBuffer[UInt8, 136]()
+    shake_squeeze_prefix_into(ctx, buf, 136)
+    var signs: UInt64 = 0
+    for k in range(8):
+        signs |= UInt64(buf[k]) << UInt64(8 * k)
+
+    var off = 8
+    for i in range(256 - p.tau, 256):
+        while True:
+            if off >= 136:
+                shake_advance(ctx)
+                shake_squeeze_prefix_into(ctx, buf, 136)
+                off = 0
+            var j = buf[off]
+            off += 1
+            if j <= UInt8(i):
+                c[unsafe_offset=i] = c[unsafe_offset=Int(j)]
+                if (signs & 1) == 0:
+                    c[unsafe_offset=Int(j)] = ONE
+                else:
+                    c[unsafe_offset=Int(j)] = MINUS_ONE
+                signs >>= 1
                 break
-        if ok:
-            return c^
-        out_len *= 2
+    zero_stack_u8(buf)
 
 
 def _sample_in_ball_dsa(rho: Span[UInt8, ...], p: MLDSAParams) -> DSAPoly:
-    var out_len = 136
-    while True:
-        var buf = _shake256_expand(rho, out_len)
-        var c = DSAPoly(fill=0)
-        var off = 8
-        var ok = True
-        for i in range(256 - p.tau, 256):
-            while True:
-                if off >= len(buf):
-                    ok = False
-                    break
-                var j = buf[off]
-                off += 1
-                if j <= UInt8(i):
-                    c[i] = c[Int(j)]
-                    var bit_idx = i + p.tau - 256
-                    var bit = (buf[bit_idx // 8] >> UInt8(bit_idx % 8)) & 1
-                    if bit == 0:
-                        c[Int(j)] = ONE
-                    else:
-                        c[Int(j)] = MINUS_ONE
-                    break
-            if not ok:
-                break
-        zero_list_u8(buf)
-        if ok:
-            return c^
-        out_len *= 2
+    var c = DSAPoly(fill=0)
+    _sample_in_ball_ptr(c.unsafe_ptr(), rho, p)
+    return c^
 
 
 def _power2_round(r: UInt32) -> Tuple[UInt16, UInt32]:
@@ -884,12 +974,11 @@ def _pk_encode(rho: Span[UInt8, ...], t1: List[List[UInt16]], p: MLDSAParams) ->
     var pk = List[UInt8](capacity=public_key_size(p))
     _append_bytes(pk, rho)
     for r in range(p.k):
-        var w = t1[r].copy()
         for i in range(0, N, 4):
-            var c0 = w[i]
-            var c1 = w[i + 1]
-            var c2 = w[i + 2]
-            var c3 = w[i + 3]
+            var c0 = t1[r][i]
+            var c1 = t1[r][i + 1]
+            var c2 = t1[r][i + 2]
+            var c3 = t1[r][i + 3]
             pk.append(UInt8(c0))
             pk.append(UInt8((c0 >> 8) | (c1 << 2)))
             pk.append(UInt8((c1 >> 6) | (c2 << 4)))
@@ -1113,7 +1202,8 @@ def _dsa_append_w1_encoded_stack(mut out: StackBuffer[UInt8, ...], w: DSAPoly, p
             out.push_unchecked((b2 >> 4) | (b3 << 2))
 
 
-def _append_use_hint_encoded_stack(mut out: StackBuffer[UInt8, ...], w: List[UInt32], h: List[UInt8], p: MLDSAParams
+def _dsa_append_use_hint_encoded_stack(
+    mut out: StackBuffer[UInt8, ...], w: DSAPoly, h: List[UInt8], p: MLDSAParams
 ):
     if p.gamma2_denom == 32:
         for i in range(0, N, 2):
@@ -1171,11 +1261,11 @@ def _hint_decode(y: Span[UInt8, ...], p: MLDSAParams) raises -> List[List[UInt8]
     return h^
 
 
-def _dsa_sig_encode(ch: Array[UInt8, MLDSA_CRHBYTES], z: DSAPolyVec[MAX_L], h: DSAHintVec, p: MLDSAParams
+def _dsa_sig_encode(
+    ch: Span[UInt8, ...], z: DSAPolyVec[MAX_L], h: DSAHintVec, p: MLDSAParams
 ) -> List[UInt8]:
     var sig = List[UInt8](capacity=signature_size(p))
-    for i in range(p.lambda_bits // 4):
-        sig.append(ch[i])
+    _append_bytes(sig, ch)
     for i in range(p.l):
         _dsa_bit_pack(sig, z[i], p)
     _dsa_hint_encode(sig, h, p)
@@ -1187,14 +1277,14 @@ def _sig_decode(sig: Span[UInt8, ...], p: MLDSAParams) raises -> Tuple[List[UInt
     if len(sig) != signature_size(p):
         raise Error("ML-DSA invalid signature length")
     var ch_len = p.lambda_bits // 4
-    var ch = _copy_bytes(sig.unsafe_subspan(offset=0, length=ch_len))
+    var ch = _copy_bytes(sig[0:ch_len])
     var z = List[List[UInt32]](capacity=p.l)
     var off = ch_len
     var part_len = (p.gamma1_log + 1) * N // 8
     for _ in range(p.l):
-        z.append(_bit_unpack(sig.unsafe_subspan(offset=off, length=part_len), p))
+        z.append(_bit_unpack(sig[off : off + part_len], p))
         off += part_len
-    var h = _hint_decode(sig.unsafe_subspan(offset=off, length=p.omega + p.k), p)
+    var h = _hint_decode(sig[off : off + p.omega + p.k], p)
     return (ch^, z^, h^)
 
 
@@ -1225,55 +1315,63 @@ def mldsa_private_key_from_seed(seed: Span[UInt8, ...], p: MLDSAParams) raises -
     if len(seed) != 32:
         raise Error("ML-DSA invalid seed length")
     var xi = StackBuffer[UInt8, 34]()
-    _append_bytes_stack(xi, seed)
-    xi.push_unchecked(UInt8(p.k))
-    xi.push_unchecked(UInt8(p.l))
-    var expanded = shake256(Span[UInt8, ...](unsafe_ptr=xi.ptr(), length=xi.len()), 128)
-    zero_stack_u8(xi)
-    var rho = _slice_bytes(Span[UInt8, ...](expanded), 0, 32)
-    var rho_s = _slice_bytes(Span[UInt8, ...](expanded), 32, 64)
-    var k_seed = _slice_bytes(Span[UInt8, ...](expanded), 96, 32)
-    var a = _compute_matrix_a(Span[UInt8, ...](rho), p)
-
-    var s1 = List[List[UInt32]](capacity=p.l)
-    for r in range(p.l):
-        s1.append(_ntt(_sample_bounded_poly(Span[UInt8, ...](rho_s), UInt8(r), p)))
-    var s2 = List[List[UInt32]](capacity=p.k)
-    for r in range(p.k):
-        s2.append(_ntt(_sample_bounded_poly(Span[UInt8, ...](rho_s), UInt8(p.l + r), p)))
-
+    var expanded = StackBuffer[UInt8, 128]()
     var t_hat = List[List[UInt32]](capacity=p.k)
-    for i in range(p.k):
-        var row = s2[i].copy()
-        var product = _zero_poly()
-        for j in range(p.l):
-            _ntt_mul_into(product, a[i * p.l + j], s1[j])
-            _poly_add_into(row, product)
-        t_hat.append(row^)
-        _zero_list_u32(product)
-
-    var t1 = List[List[UInt16]](capacity=p.k)
+    var s1 = List[List[UInt32]](capacity=p.l)
+    var s2 = List[List[UInt32]](capacity=p.k)
     var t0 = List[List[UInt32]](capacity=p.k)
-    for i in range(p.k):
-        var t = _inverse_ntt(t_hat[i].copy())
-        var row_t1 = List[UInt16](capacity=N)
-        var row_t0 = List[UInt32](capacity=N)
-        for j in range(N):
-            var pr = _power2_round(t[j])
-            row_t1.append(pr[0])
-            row_t0.append(pr[1])
-        t1.append(row_t1^)
-        t0.append(_ntt(row_t0^))
-        _zero_list_u32(t)
+    var k_seed = List[UInt8](capacity=32)
+    try:
+        _append_bytes_stack(xi, seed)
+        xi.push_unchecked(UInt8(p.k))
+        xi.push_unchecked(UInt8(p.l))
+        shake256_into(expanded, xi.as_span(), 128)
+        zero_stack_u8(xi)
+        var exp_span = expanded.as_span()
+        var rho = _slice_bytes(exp_span, 0, 32)
+        var rho_s = exp_span[32:96]
+        _append_bytes(k_seed, exp_span[96:128])
+        var a = _compute_matrix_a(Span[UInt8, ...](rho), p)
 
-    var pk = _pk_encode(Span[UInt8, ...](rho), t1, p)
-    var tr = _compute_public_key_hash(Span[UInt8, ...](pk))
-    var t1_hat = _compute_t1_hat(t1, p)
-    var pub = MLDSAPublicKey(p.copy(), pk^, a^, t1_hat^, tr^)
-    zero_list_u8(expanded)
-    zero_list_u8(rho_s)
-    _zero_poly_vec_u32(t_hat)
-    return MLDSAPrivateKey(p.copy(), _copy_bytes(seed), pub^, s1^, s2^, t0^, k_seed^)
+        for r in range(p.l):
+            s1.append(_ntt(_sample_bounded_poly(rho_s, UInt8(r), p)))
+        for r in range(p.k):
+            s2.append(_ntt(_sample_bounded_poly(rho_s, UInt8(p.l + r), p)))
+
+        for i in range(p.k):
+            var row = s2[i].copy()
+            for j in range(p.l):
+                _ntt_mul_add_into(row, a[i * p.l + j], s1[j])
+            t_hat.append(row^)
+
+        var t1 = List[List[UInt16]](capacity=p.k)
+        for i in range(p.k):
+            var t = _inverse_ntt(t_hat[i].copy())
+            var row_t1 = List[UInt16](capacity=N)
+            var row_t0 = List[UInt32](capacity=N)
+            for j in range(N):
+                var pr = _power2_round(t[j])
+                row_t1.append(pr[0])
+                row_t0.append(pr[1])
+            t1.append(row_t1^)
+            t0.append(_ntt(row_t0^))
+            _zero_list_u32(t)
+
+        var pk = _pk_encode(Span[UInt8, ...](rho), t1, p)
+        var tr = _compute_public_key_hash(Span[UInt8, ...](pk))
+        var t1_hat = _compute_t1_hat(t1, p)
+        var pub = MLDSAPublicKey(p.copy(), pk^, a^, t1_hat^, tr^)
+        return MLDSAPrivateKey(p.copy(), _copy_bytes(seed), pub^, s1^, s2^, t0^, k_seed^)
+    except e:
+        zero_list_u8(k_seed)
+        _zero_poly_vec_u32(s1)
+        _zero_poly_vec_u32(s2)
+        _zero_poly_vec_u32(t0)
+        raise e^
+    finally:
+        zero_stack_u8(xi)
+        zero_stack_u8(expanded)
+        _zero_poly_vec_u32(t_hat)
 
 
 def mldsa_private_key_from_semiexpanded(sk: Span[UInt8, ...], p: MLDSAParams) raises -> MLDSAPrivateKey:
@@ -1288,77 +1386,68 @@ def mldsa_private_key_from_semiexpanded(sk: Span[UInt8, ...], p: MLDSAParams) ra
     if p.eta == 4:
         eta_bitlen = 4
     var s1_plain = List[List[UInt32]](capacity=p.l)
-    for _ in range(p.l):
-        var length = N * eta_bitlen // 8
-        s1_plain.append(_bit_unpack_slow(sk.unsafe_subspan(offset=off, length=length), p.eta, p.eta))
-        off += length
     var s2_plain = List[List[UInt32]](capacity=p.k)
-    for _ in range(p.k):
-        var length = N * eta_bitlen // 8
-        s2_plain.append(_bit_unpack_slow(sk.unsafe_subspan(offset=off, length=length), p.eta, p.eta))
-        off += length
     var t0_plain = List[List[UInt32]](capacity=p.k)
-    for _ in range(p.k):
-        var length = N * 13 // 8
-        t0_plain.append(_bit_unpack_slow(sk.unsafe_subspan(offset=off, length=length), (1 << 12) - 1, 1 << 12
-            ))
-        off += length
+    var s1 = List[List[UInt32]](capacity=p.l)
+    var s2 = List[List[UInt32]](capacity=p.k)
+    var t0 = List[List[UInt32]](capacity=p.k)
+    var computed_tr = List[UInt8]()
+    try:
+        for _ in range(p.l):
+            var length = N * eta_bitlen // 8
+            s1_plain.append(_bit_unpack_slow(sk[off : off + length], p.eta, p.eta))
+            off += length
+        for _ in range(p.k):
+            var length = N * eta_bitlen // 8
+            s2_plain.append(_bit_unpack_slow(sk[off : off + length], p.eta, p.eta))
+            off += length
+        for _ in range(p.k):
+            var length = N * 13 // 8
+            t0_plain.append(_bit_unpack_slow(sk[off : off + length], (1 << 12) - 1, 1 << 12))
+            off += length
 
-    var a = _compute_matrix_a(Span[UInt8, ...](rho), p)
-    var s1 = _zero_poly_vec(p.l)
-    for i in range(p.l):
-        s1[i] = _ntt(s1_plain[i].copy())
-    var s2 = _zero_poly_vec(p.k)
-    for i in range(p.k):
-        s2[i] = _ntt(s2_plain[i].copy())
-    var t0 = _zero_poly_vec(p.k)
-    for i in range(p.k):
-        t0[i] = _ntt(t0_plain[i].copy())
+        var a = _compute_matrix_a(Span[UInt8, ...](rho), p)
+        for i in range(p.l):
+            s1.append(_ntt(s1_plain[i].copy()))
+        for i in range(p.k):
+            s2.append(_ntt(s2_plain[i].copy()))
+        for i in range(p.k):
+            t0.append(_ntt(t0_plain[i].copy()))
 
-    var t1 = List[List[UInt16]](capacity=p.k)
-    for i in range(p.k):
-        var t_hat = s2[i].copy()
-        var product = _zero_poly()
-        for j in range(p.l):
-            _ntt_mul_into(product, a[i * p.l + j], s1[j])
-            _poly_add_into(t_hat, product)
-        _zero_list_u32(product)
-        var t = _inverse_ntt(t_hat^)
-        var row_t1 = List[UInt16](capacity=N)
-        var t0_mismatch = UInt32(0)
-        for j in range(N):
-            var pr = _power2_round(t[j])
-            row_t1.append(pr[0])
-            t0_mismatch |= _ct_bool_to_u32(pr[1] != t0_plain[i][j])
-        if t0_mismatch != UInt32(0):
+        var t1 = List[List[UInt16]](capacity=p.k)
+        for i in range(p.k):
+            var t_hat = s2[i].copy()
+            for j in range(p.l):
+                _ntt_mul_add_into(t_hat, a[i * p.l + j], s1[j])
+            var t = _inverse_ntt(t_hat^)
+            var row_t1 = List[UInt16](capacity=N)
+            var t0_mismatch = UInt32(0)
+            for j in range(N):
+                var pr = _power2_round(t[j])
+                row_t1.append(pr[0])
+                t0_mismatch |= _ct_bool_to_u32(pr[1] != t0_plain[i][j])
             _zero_list_u32(t)
-            _zero_poly_vec_u32(s1_plain)
-            _zero_poly_vec_u32(s2_plain)
-            _zero_poly_vec_u32(t0_plain)
-            _zero_poly_vec_u32(s1)
-            _zero_poly_vec_u32(s2)
-            _zero_poly_vec_u32(t0)
-            raise Error("ML-DSA inconsistent t0")
-        t1.append(row_t1^)
-        _zero_list_u32(t)
-    var pk = _pk_encode(Span[UInt8, ...](rho), t1, p)
-    var computed_tr = _compute_public_key_hash(Span[UInt8, ...](pk))
-    if not _bytes_equal(Span[UInt8, ...](computed_tr), Span[UInt8, ...](tr)):
+            if t0_mismatch != UInt32(0):
+                raise Error("ML-DSA inconsistent t0")
+            t1.append(row_t1^)
+        var pk = _pk_encode(Span[UInt8, ...](rho), t1, p)
+        computed_tr = _compute_public_key_hash(Span[UInt8, ...](pk))
+        if not _bytes_equal(Span[UInt8, ...](computed_tr), Span[UInt8, ...](tr)):
+            raise Error("ML-DSA inconsistent public key hash")
+        var t1_hat = _compute_t1_hat(t1, p)
+        var pub = MLDSAPublicKey(p.copy(), pk^, a^, t1_hat^, tr^)
+        return MLDSAPrivateKey(p.copy(), List[UInt8](), pub^, s1^, s2^, t0^, k_seed^)
+    except e:
+        zero_list_u8(k_seed)
+        _zero_poly_vec_u32(s1)
+        _zero_poly_vec_u32(s2)
+        _zero_poly_vec_u32(t0)
+        raise e^
+    finally:
         zero_list_u8(computed_tr)
         _zero_poly_vec_u32(s1_plain)
         _zero_poly_vec_u32(s2_plain)
         _zero_poly_vec_u32(t0_plain)
-        _zero_poly_vec_u32(s1)
-        _zero_poly_vec_u32(s2)
-        _zero_poly_vec_u32(t0)
-        raise Error("ML-DSA inconsistent public key hash")
-    zero_list_u8(computed_tr)
-    var t1_hat = _compute_t1_hat(t1, p)
-    var pub = MLDSAPublicKey(p.copy(), pk^, a^, t1_hat^, tr^)
-    _zero_poly_vec_u32(s1_plain)
-    _zero_poly_vec_u32(s2_plain)
-    _zero_poly_vec_u32(t0_plain)
-    return MLDSAPrivateKey(p.copy(), List[UInt8](), pub^, s1^, s2^, t0^, k_seed^)
 
 
 def mldsa_sign_external_mu(priv: MLDSAPrivateKey, mu: Span[UInt8, ...], random: Span[UInt8, ...]) raises -> List[UInt8]:
@@ -1375,15 +1464,17 @@ def mldsa_sign_external_mu(priv: MLDSAPrivateKey, mu: Span[UInt8, ...], random: 
     var gamma1_beta = gamma1 - UInt32(beta)
     var gamma2 = (Q - 1) // UInt32(p.gamma2_denom)
     var gamma2_beta = gamma2 - UInt32(beta)
+    var ch_len = p.lambda_bits // 4
+    var y_sample_len = (p.gamma1_log + 1) * N // 8
 
     var h_input = StackBuffer[UInt8, 128]()
-    _append_bytes_stack(h_input, Span[UInt8, ...](priv.k_seed))
-    _append_bytes_stack(h_input, random)
-    _append_bytes_stack(h_input, mu)
-    var nonce = shake256(Span[UInt8, ...](unsafe_ptr=h_input.ptr(), length=h_input.len()), 64)
-    zero_stack_u8(h_input)
+    var nonce = StackBuffer[UInt8, MLDSA_CRHBYTES]()
+    var seed = StackBuffer[UInt8, MLDSA_CRHBYTES + 2]()
+    var y_sample = StackBuffer[UInt8, MLDSA_Y_SAMPLE_BYTES_MAX]()
+    var ch_input = StackBuffer[UInt8, MLDSA_CRHBYTES + MAX_K * 192]()
+    var ch_buf = StackBuffer[UInt8, MLDSA_CRHBYTES]()
 
-    # Signing scratch is allocated once and reused across rejection attempts.
+    # Signing scratch is allocated once, reused across rejection attempts, and wiped on exit.
     var y = DSAPolyVec[MAX_L]()
     var y_hat = DSAPolyVec[MAX_L]()
     var w = DSAPolyVec[MAX_K]()
@@ -1393,140 +1484,90 @@ def mldsa_sign_external_mu(priv: MLDSAPrivateKey, mu: Span[UInt8, ...], random: 
     var ct0 = DSAPolyVec[MAX_K]()
     var h = DSAHintVec(fill=DSAHintRow(fill=0))
     var product = DSAPoly(fill=0)
-    var y_sample = StackBuffer[UInt8, MLDSA_Y_SAMPLE_BYTES_MAX]()
-    var y_sample_len = (p.gamma1_log + 1) * N // 8
+    var c = DSAPoly(fill=0)
 
-    var kappa = 0
-    while True:
-        for _r in range(p.l):
-            var seed = StackBuffer[UInt8, MLDSA_CRHBYTES + 2]()
-            for i in range(MLDSA_CRHBYTES):
-                seed.push_unchecked(nonce[i])
-            seed.push_unchecked(UInt8(kappa & 0xFF))
-            seed.push_unchecked(UInt8((kappa >> 8) & 0xFF))
-            kappa += 1
-            shake256_into(
-                y_sample,
-                Span[UInt8, ...](unsafe_ptr=seed.ptr(), length=seed.len()),
-                y_sample_len
-            )
-            zero_stack_u8(seed)
-            _dsa_bit_unpack_into(
-                y[_r],
-                Span[UInt8, ...](unsafe_ptr=y_sample.ptr(), length=y_sample.len()),
-                p
-            )
-            zero_stack_u8(y_sample)
+    try:
+        _append_bytes_stack(h_input, Span[UInt8, ...](priv.k_seed))
+        _append_bytes_stack(h_input, random)
+        _append_bytes_stack(h_input, mu)
+        shake256_into(nonce, h_input.as_span(), MLDSA_CRHBYTES)
+        zero_stack_u8(h_input)
 
-        for i in range(p.l):
-            _dsa_copy_poly_into(y_hat[i], y[i])
-            _dsa_ntt_inplace(y_hat[i])
+        _append_bytes_stack(seed, nonce.as_span())
+        seed.push_unchecked(0)
+        seed.push_unchecked(0)
 
-        for i in range(p.k):
-            _zero_dsa_poly(w[i])
-            for j in range(p.l):
-                _dsa_ntt_mul_into(product, priv.pub.a[i * p.l + j], y_hat[j])
-                _dsa_poly_add_into(w[i], product)
-            _dsa_inverse_ntt_inplace(w[i])
+        var kappa = 0
+        while True:
+            if kappa > 65535 - p.l:
+                raise Error("ML-DSA signing rejection limit exceeded")
+            for _r in range(p.l):
+                seed[MLDSA_CRHBYTES] = UInt8(kappa & 0xFF)
+                seed[MLDSA_CRHBYTES + 1] = UInt8((kappa >> 8) & 0xFF)
+                kappa += 1
+                shake256_into(y_sample, seed.as_span(), y_sample_len)
+                _dsa_bit_unpack_into(y[_r], y_sample.as_span(), p)
 
-        var ch_input = StackBuffer[UInt8, MLDSA_CRHBYTES + MAX_K * 192]()
-        _append_bytes_stack(ch_input, mu)
-        for i in range(p.k):
-            _dsa_append_w1_encoded_stack(ch_input, w[i], p)
-        var ch_list = shake256(Span[UInt8, ...](unsafe_ptr=ch_input.ptr(), length=ch_input.len()), p.lambda_bits // 4)
+            for i in range(p.l):
+                _dsa_copy_poly_into(y_hat[i], y[i])
+                _dsa_ntt_inplace(y_hat[i])
+
+            for i in range(p.k):
+                _dsa_ntt_mul_into(w[i], priv.pub.a[i * p.l], y_hat[0])
+                for j in range(1, p.l):
+                    _dsa_ntt_mul_add_into(w[i], priv.pub.a[i * p.l + j], y_hat[j])
+                _dsa_inverse_ntt_inplace(w[i])
+
+            ch_input.clear()
+            _append_bytes_stack(ch_input, mu)
+            for i in range(p.k):
+                _dsa_append_w1_encoded_stack(ch_input, w[i], p)
+            shake256_into(ch_buf, ch_input.as_span(), ch_len)
+            c = _sample_in_ball_dsa(ch_buf.as_span(), p)
+            _dsa_ntt_inplace(c)
+
+            var rejected_flag = UInt32(0)
+            for i in range(p.l):
+                _dsa_ntt_mul_into(cs1[i], c, priv.s1[i])
+                _dsa_inverse_ntt_inplace(cs1[i])
+                _dsa_copy_poly_into(z[i], y[i])
+                _dsa_poly_add_into(z[i], cs1[i])
+                rejected_flag |= _ct_bool_to_u32(_dsa_coefficients_exceed_bound(z[i], gamma1_beta))
+            if rejected_flag != UInt32(0):
+                continue
+
+            rejected_flag = UInt32(0)
+            for i in range(p.k):
+                _dsa_ntt_mul_into(cs2[i], c, priv.s2[i])
+                _dsa_inverse_ntt_inplace(cs2[i])
+                _dsa_copy_poly_into(product, w[i])
+                _dsa_poly_sub_into(product, cs2[i])
+                rejected_flag |= _ct_bool_to_u32(_dsa_low_bits_exceed_bound(product, gamma2_beta, p))
+            if rejected_flag != UInt32(0):
+                continue
+
+            rejected_flag = UInt32(0)
+            for i in range(p.k):
+                _dsa_ntt_mul_into(ct0[i], c, priv.t0[i])
+                _dsa_inverse_ntt_inplace(ct0[i])
+                rejected_flag |= _ct_bool_to_u32(_dsa_coefficients_exceed_bound(ct0[i], gamma2))
+            if rejected_flag != UInt32(0):
+                continue
+
+            var hint_count = 0
+            for i in range(p.k):
+                hint_count += _dsa_make_hint_into(h[i], ct0[i], w[i], cs2[i], p)
+            if hint_count > p.omega:
+                continue
+
+            return _dsa_sig_encode(ch_buf.as_span(), z, h, p)
+    finally:
+        zero_stack_u8(h_input)
+        zero_stack_u8(nonce)
+        zero_stack_u8(seed)
+        zero_stack_u8(y_sample)
         zero_stack_u8(ch_input)
-        var ch = Array[UInt8, MLDSA_CRHBYTES](fill=0)
-        for i in range(p.lambda_bits // 4):
-            ch[i] = ch_list[i]
-        var c = _sample_in_ball_dsa(Span[UInt8, ...](ch_list), p)
-        _dsa_ntt_inplace(c)
-
-        for i in range(p.l):
-            _dsa_ntt_mul_into(cs1[i], c, priv.s1[i])
-            _dsa_inverse_ntt_inplace(cs1[i])
-        for i in range(p.k):
-            _dsa_ntt_mul_into(cs2[i], c, priv.s2[i])
-            _dsa_inverse_ntt_inplace(cs2[i])
-
-        var rejected_flag = UInt32(0)
-        for i in range(p.l):
-            _dsa_copy_poly_into(z[i], y[i])
-            _dsa_poly_add_into(z[i], cs1[i])
-            rejected_flag |= _ct_bool_to_u32(_dsa_coefficients_exceed_bound(z[i], gamma1_beta))
-        var rejected = rejected_flag != UInt32(0)
-        if rejected:
-            _zero_dsa_poly_vec(y)
-            _zero_dsa_poly_vec(y_hat)
-            _zero_dsa_poly_vec(w)
-            _zero_dsa_poly_vec(cs1)
-            _zero_dsa_poly_vec(cs2)
-            _zero_dsa_poly_vec(z)
-            _zero_dsa_poly_vec(ct0)
-            _zero_dsa_hint_vec(h)
-            _zero_dsa_poly(product)
-            _zero_dsa_ch(ch)
-            zero_list_u8(ch_list)
-            _zero_dsa_poly(c)
-            continue
-
-        rejected_flag = UInt32(0)
-        for i in range(p.k):
-            _dsa_copy_poly_into(product, w[i])
-            _dsa_poly_sub_into(product, cs2[i])
-            rejected_flag |= _ct_bool_to_u32(_dsa_low_bits_exceed_bound(product, gamma2_beta, p))
-            _zero_dsa_poly(product)
-        rejected = rejected_flag != UInt32(0)
-        if rejected:
-            _zero_dsa_poly_vec(y)
-            _zero_dsa_poly_vec(y_hat)
-            _zero_dsa_poly_vec(w)
-            _zero_dsa_poly_vec(cs1)
-            _zero_dsa_poly_vec(cs2)
-            _zero_dsa_poly_vec(z)
-            _zero_dsa_poly_vec(ct0)
-            _zero_dsa_hint_vec(h)
-            _zero_dsa_ch(ch)
-            zero_list_u8(ch_list)
-            _zero_dsa_poly(c)
-            continue
-
-        rejected_flag = UInt32(0)
-        for i in range(p.k):
-            _dsa_ntt_mul_into(ct0[i], c, priv.t0[i])
-            _dsa_inverse_ntt_inplace(ct0[i])
-            rejected_flag |= _ct_bool_to_u32(_dsa_coefficients_exceed_bound(ct0[i], gamma2))
-        rejected = rejected_flag != UInt32(0)
-        if rejected:
-            _zero_dsa_poly_vec(y)
-            _zero_dsa_poly_vec(y_hat)
-            _zero_dsa_poly_vec(w)
-            _zero_dsa_poly_vec(cs1)
-            _zero_dsa_poly_vec(cs2)
-            _zero_dsa_poly_vec(z)
-            _zero_dsa_poly_vec(ct0)
-            _zero_dsa_hint_vec(h)
-            _zero_dsa_ch(ch)
-            zero_list_u8(ch_list)
-            _zero_dsa_poly(c)
-            continue
-
-        var hint_count = 0
-        for i in range(p.k):
-            hint_count += _dsa_make_hint_into(h[i], ct0[i], w[i], cs2[i], p)
-        if hint_count > p.omega:
-            _zero_dsa_poly_vec(y)
-            _zero_dsa_poly_vec(y_hat)
-            _zero_dsa_poly_vec(w)
-            _zero_dsa_poly_vec(cs1)
-            _zero_dsa_poly_vec(cs2)
-            _zero_dsa_poly_vec(z)
-            _zero_dsa_poly_vec(ct0)
-            _zero_dsa_hint_vec(h)
-            _zero_dsa_ch(ch)
-            zero_list_u8(ch_list)
-            _zero_dsa_poly(c)
-            continue
-        var sig = _dsa_sig_encode(ch, z, h, p)
+        zero_stack_u8(ch_buf)
         _zero_dsa_poly_vec(y)
         _zero_dsa_poly_vec(y_hat)
         _zero_dsa_poly_vec(w)
@@ -1536,11 +1577,7 @@ def mldsa_sign_external_mu(priv: MLDSAPrivateKey, mu: Span[UInt8, ...], random: 
         _zero_dsa_poly_vec(ct0)
         _zero_dsa_hint_vec(h)
         _zero_dsa_poly(product)
-        _zero_dsa_ch(ch)
-        zero_list_u8(ch_list)
         _zero_dsa_poly(c)
-        zero_list_u8(nonce)
-        return sig^
 
 
 def mldsa_sign(priv: MLDSAPrivateKey, msg: Span[UInt8, ...], context: Span[UInt8, ...], random: Span[UInt8, ...]
@@ -1567,50 +1604,43 @@ def mldsa_verify_external_mu(pub: MLDSAPublicKey, mu: Span[UInt8, ...], sig: Spa
     var beta = p.tau * p.eta
     var gamma1 = UInt32(1 << p.gamma1_log)
     var gamma1_beta = gamma1 - UInt32(beta)
-    var decoded = _sig_decode(sig, p)
-    var ch = decoded[0].copy()
-    var z = decoded[1].copy()
-    var h = decoded[2].copy()
+    var ch: List[UInt8]
+    var z: List[List[UInt32]]
+    var h: List[List[UInt8]]
+    try:
+        var decoded = _sig_decode(sig, p)
+        ch = decoded[0].copy()
+        z = decoded[1].copy()
+        h = decoded[2].copy()
+    except:
+        return False
+
     var z_bound_fail = UInt32(0)
     for i in range(p.l):
         z_bound_fail |= _ct_bool_to_u32(_coefficients_exceed_bound(z[i], gamma1_beta))
     if z_bound_fail != UInt32(0):
-        zero_list_u8(ch)
-        _zero_poly_vec_u32(z)
-        _zero_poly_vec_u8(h)
         return False
-    var c = _ntt(_sample_in_ball(Span[UInt8, ...](ch), p))
 
-    var z_hat = List[List[UInt32]](capacity=p.l)
+    var c = _sample_in_ball_dsa(Span[UInt8, ...](ch), p)
+    _dsa_ntt_inplace(c)
+
     for i in range(p.l):
-        z_hat.append(_ntt(z[i].copy()))
-    var w = List[List[UInt32]](capacity=p.k)
-    for i in range(p.k):
-        var w_hat = _zero_poly()
-        var product = _zero_poly()
-        for j in range(p.l):
-            _ntt_mul_into(product, pub.a[i * p.l + j], z_hat[j])
-            _poly_add_into(w_hat, product)
-        _ntt_mul_into(product, c, pub.t1_hat[i])
-        _poly_sub_into(w_hat, product)
-        w.append(_inverse_ntt(w_hat^))
-        _zero_list_u32(product)
+        _ntt_inplace(z[i])
 
     var ch_input = StackBuffer[UInt8, MLDSA_CRHBYTES + MAX_K * 192]()
     _append_bytes_stack(ch_input, mu)
+    var w_i = DSAPoly(fill=0)
     for i in range(p.k):
-        _append_use_hint_encoded_stack(ch_input, w[i], h[i], p)
-    var computed = shake256(Span[UInt8, ...](unsafe_ptr=ch_input.ptr(), length=ch_input.len()), p.lambda_bits // 4)
-    zero_stack_u8(ch_input)
-    var ok = _bytes_equal(Span[UInt8, ...](ch), Span[UInt8, ...](computed))
-    zero_list_u8(ch)
-    _zero_poly_vec_u32(z)
-    _zero_poly_vec_u8(h)
-    _zero_list_u32(c)
-    _zero_poly_vec_u32(z_hat)
-    _zero_poly_vec_u32(w)
-    zero_list_u8(computed)
-    return ok
+        _dsa_ntt_mul_into(w_i, pub.a[i * p.l], z[0])
+        for j in range(1, p.l):
+            _dsa_ntt_mul_add_into(w_i, pub.a[i * p.l + j], z[j])
+        _dsa_ntt_mul_sub_into(w_i, c, pub.t1_hat[i])
+        _dsa_inverse_ntt_inplace(w_i)
+        _dsa_append_use_hint_encoded_stack(ch_input, w_i, h[i], p)
+
+    var computed = StackBuffer[UInt8, MLDSA_CRHBYTES]()
+    shake256_into(computed, ch_input.as_span(), p.lambda_bits // 4)
+    return _bytes_equal(Span[UInt8, ...](ch), computed.as_span())
 
 
 def mldsa_verify(pub: MLDSAPublicKey, msg: Span[UInt8, ...], sig: Span[UInt8, ...], context: Span[UInt8, ...]

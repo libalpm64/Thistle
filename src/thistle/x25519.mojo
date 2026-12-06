@@ -6,13 +6,20 @@ WARNING: Standalone X25519 is discouraged for long-term security.
 from .curve25519 import FieldElement51
 from .random import random_bytes
 from .ed25519 import _mul_base_ct
+from .utils import ct_mask_u64, volatile_wipe
 from std.collections import Array, List
+from std.memory import Pointer
+
+
+@always_inline
+def _wipe_fe(mut fe: FieldElement51):
+    volatile_wipe(Pointer(to=fe.limbs).unsafe_bitcast[UInt64](), 5)
 
 
 @always_inline
 def _cswap_fe(swap: UInt64, mut a: FieldElement51, mut b: FieldElement51):
     """Swap field elements by XOR-masking each limb."""
-    var mask = UInt64(0) - swap
+    var mask = ct_mask_u64(swap)
     comptime for i in range(5):
         var masked_diff = mask & (a.limbs[i] ^ b.limbs[i])
         a.limbs[i] = a.limbs[i] ^ masked_diff
@@ -114,9 +121,12 @@ def _x25519[basepoint: Bool](
 
     var result = x_2 * _invert_ladder(z_2)
     result.to_bytes_into(output.unsafe_ptr())
-    var scalar_ptr = scalar.unsafe_ptr()
-    for i in range(32):
-        scalar_ptr.unsafe_store[volatile=True](i, UInt8(0))
+    _wipe_fe(x_2)
+    _wipe_fe(z_2)
+    _wipe_fe(x_3)
+    _wipe_fe(z_3)
+    _wipe_fe(result)
+    volatile_wipe(scalar.unsafe_ptr(), 32)
 
 
 @always_inline

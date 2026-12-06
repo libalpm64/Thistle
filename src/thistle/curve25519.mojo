@@ -3,6 +3,7 @@
 """
 
 from std.builtin.dtype import DType
+from std.os import abort
 
 
 @always_inline
@@ -94,38 +95,18 @@ struct FieldElement51(ImplicitlyCopyable):
         limbs[3] &= MASK
         limbs[4] &= MASK
 
-        var value = Int(limbs[0])
-        value += Int(limbs[1]) * 2251799813685248
-        value += Int(limbs[2]) * 5070602400912917605986812821504
-        value += Int(limbs[3]) * 11417981541647679048466287755595961091061972992
-        value += Int(limbs[4]) * 25711008708143844408671393477458601640355247900524685364822016
-        return value
+        if (limbs[2] | limbs[3] | limbs[4]) != 0 or (limbs[1] >> 12) != 0:
+            abort("FieldElement51 value does not fit in a non-negative 64-bit Int")
+        return Int(limbs[0] | (limbs[1] << 51))
 
     @staticmethod
     def from_int(x: Int) -> FieldElement51:
-        if x >= 0 and x < 2251799813685248:
-            return FieldElement51(UInt64(x), 0, 0, 0, 0)
-        
-        var v = x
-        if v < 0:
-            v = v + 57896044618658097711785492504343953926634992332820282019728792003956564819949
-        
-        var p2_51 = UInt128(2251799813685248)
-        var p2_102 = p2_51 * p2_51
-        var p2_153 = p2_102 * p2_51
-        var p2_204 = p2_153 * p2_51
-        
-        var l0 = UInt64(v & 0x7FFFFFFFFFFFF)
-        var v1 = v - Int(l0)
-        var l1 = UInt64((v1 // 2251799813685248) & 0x7FFFFFFFFFFFF)
-        var v2 = v1 - Int(l1) * 2251799813685248
-        var l2 = UInt64((v2 // Int(p2_102)) & 0x7FFFFFFFFFFFF)
-        var v3 = v2 - Int(l2) * Int(p2_102)
-        var l3 = UInt64((v3 // Int(p2_153)) & 0x7FFFFFFFFFFFF)
-        var v4 = v3 - Int(l3) * Int(p2_153)
-        var l4 = UInt64(v4 // Int(p2_204))
-        
-        return FieldElement51(l0, l1, l2, l3, l4)
+        if x >= 0:
+            var ux = UInt64(x)
+            return FieldElement51(ux & UInt64(0x7FFFFFFFFFFFF), ux >> 51, 0, 0, 0)
+        var mag = UInt64(0) - UInt64(x)
+        var pos = FieldElement51(mag & UInt64(0x7FFFFFFFFFFFF), mag >> 51, 0, 0, 0)
+        return FieldElement51.ZERO() - pos
 
     @always_inline
     def __add__(self, other: FieldElement51) -> FieldElement51:

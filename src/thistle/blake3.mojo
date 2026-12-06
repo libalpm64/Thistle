@@ -6,6 +6,7 @@ Specification and design rationale: https://github.com/BLAKE3-team/BLAKE3-specs
 from max.algorithm import parallelize
 from std.collections import Array, List
 from std.memory import Pointer, bitcast
+from std.os import abort
 from std.bit import count_trailing_zeros
 from std.utils import IndexList
 
@@ -188,15 +189,17 @@ def compress_internal_16way(
     out_ptr: Pointer[mut=True, SIMD[DType.uint32, 16], _, address_space=_]
 ):
     """16-way SIMD compression with per-lane sequential counters."""
+    var base_low = SIMD[DType.uint32, 16](UInt32(base_counter & 0xFFFFFFFF))
     var counters_low = SIMD[DType.uint32, 16](
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-    )
-    counters_low += UInt32(base_counter & 0xFFFFFFFF)
+    ) + base_low
+    var carry = counters_low.lt(base_low).cast[DType.uint32]()
+    var counters_high = SIMD[DType.uint32, 16](UInt32(base_counter >> 32)) + carry
     var v: Array[SIMD[DType.uint32, 16], 16] = [
         c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
         UInt32(0x6A09E667), UInt32(0xBB67AE85), UInt32(0x3C6EF372), UInt32(0xA54FF53A),
         counters_low,
-        UInt32(base_counter >> 32),
+        counters_high,
         UInt32(blen),
         UInt32(flags)
     ]
@@ -337,11 +340,15 @@ struct Hasher:
             )
             new_cv = res.slice[8]()
             self.stack_len -= 1
+        if self.stack_len >= 54:
+            abort("BLAKE3 CV stack overflow")
         self.cv_stack.unsafe_get(self.stack_len) = new_cv
         self.stack_len += 1
 
     @always_inline
     def add_subtree_cv(mut self, cv_in: SIMD[DType.uint32, 8], height: Int):
+        if height < 0 or height >= 64:
+            abort("BLAKE3 subtree height out of range")
         var new_cv = cv_in
         self.chunk_counter += UInt64(1) << UInt64(height)
         var total_at_level = self.chunk_counter >> UInt64(height)
@@ -355,6 +362,8 @@ struct Hasher:
             self.stack_len -= 1
             total_at_level >>= 1
 
+        if self.stack_len >= 54:
+            abort("BLAKE3 CV stack overflow")
         self.cv_stack.unsafe_get(self.stack_len) = new_cv
         self.stack_len += 1
 
@@ -373,6 +382,8 @@ struct Hasher:
         var blk = (
             temp_buf.unsafe_ptr().unsafe_bitcast[UInt32]().unsafe_load[width=16, alignment=1]()
         )
+        for i in range(64):
+            temp_buf.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
 
         var flags = (
             CHUNK_START if self.blocks_compressed == 0 else UInt8(0)
