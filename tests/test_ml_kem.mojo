@@ -1,4 +1,5 @@
 from std.collections import List
+from std.testing import assert_raises
 from std.python import Python, PythonObject
 from thistle.ml_kem import (
     N,
@@ -30,8 +31,13 @@ from thistle.ml_kem import (
     poly_ntt,
     poly_reduce,
     poly_tobytes,
-    poly_tomsg
+    poly_tomsg,
+    Polyvec, K_MAX, K_512, K_768, K_1024,
+    INDCPA_PUBLICKEYBYTES_MAX, DECAPSKEYBYTES_MAX, CIPHERTEXTBYTES_MAX,
+    gen_matrix, gen_matrix_k_static, sample_ntt_into, rej_uniform, xof, rkprf_into,
+    mlkem_keygen_seed_into_k, mlkem_encaps_seed_into_k, mlkem_decaps_into_k,
 )
+from thistle.utils import StackBuffer, zero_stack_u8
 
 
 def hex_to_bytes(s: String) -> List[UInt8]:
@@ -446,7 +452,101 @@ def run_nist_encapdecap_file(prompt_path: String, expected_path: String, py: Pyt
     return passed, failed
 
 
+def require(ok: Bool, message: String) raises:
+    if not ok:
+        raise Error(message)
+
+
+def equal(a: Span[UInt8, ...], b: Span[UInt8, ...]) -> Bool:
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
+def test_matrix[k: Int, transpose: Bool]() raises:
+    var seed = List[UInt8](length=32, fill=0)
+    var a = Array[Polyvec, K_MAX](fill=Polyvec())
+    var b = Array[Polyvec, K_MAX](fill=Polyvec())
+    var scalar = Poly()
+    var short_sample = Poly()
+    var extra_block = False
+    for trial in range(128):
+        for i in range(32):
+            seed[i] = UInt8((trial * 17 + i * 31 + trial * i) & 255)
+        gen_matrix_k_static[k, transpose](a, Span[UInt8, ...](seed))
+        gen_matrix(b, Span[UInt8, ...](seed), transpose, k)
+        for i in range(k):
+            for j in range(k):
+                var x = UInt8(i if transpose else j)
+                var y = UInt8(j if transpose else i)
+                sample_ntt_into(scalar, Span[UInt8, ...](seed), x, y)
+                for z in range(N):
+                    require(a[i].vec[j].coeffs[z] == scalar.coeffs[z], "batched matrix mismatch")
+                    require(b[i].vec[j].coeffs[z] == scalar.coeffs[z], "runtime-k matrix mismatch")
+                    require(scalar.coeffs[z] >= 0 and scalar.coeffs[z] < Q, "noncanonical coefficient")
+                if not extra_block:
+                    var first_three = xof(Span[UInt8, ...](seed), x, y, 504)
+                    extra_block = rej_uniform(short_sample, 0, Span[UInt8, ...](first_three)) < N
+    require(extra_block, "matrix test did not exercise fourth SHAKE128 block")
+    with assert_raises():
+        gen_matrix_k_static[k, transpose](a, Span[UInt8, ...](seed)[:31])
+
+
+def test_decapsulation[k: Int]() raises:
+    var seed = StackBuffer[UInt8, 64](fill=0)
+    var msg = StackBuffer[UInt8, 32](fill=0)
+    for i in range(64):
+        seed[i] = UInt8((i * 29 + k) & 255)
+    for i in range(32):
+        msg[i] = UInt8((i * 11 + k) & 255)
+    var ek = StackBuffer[UInt8, INDCPA_PUBLICKEYBYTES_MAX]()
+    var dk = StackBuffer[UInt8, DECAPSKEYBYTES_MAX]()
+    var ct = StackBuffer[UInt8, CIPHERTEXTBYTES_MAX]()
+    var ss = StackBuffer[UInt8, SYMBYTES]()
+    var got = StackBuffer[UInt8, SYMBYTES]()
+    var want = StackBuffer[UInt8, SYMBYTES]()
+    try:
+        require(mlkem_keygen_seed_into_k[k](ek, dk, seed.as_span()), "keygen failed")
+        require(mlkem_encaps_seed_into_k[k](ct, ss, ek.as_span(), msg.as_span()), "encapsulation failed")
+        require(mlkem_decaps_into_k[k](got, dk.as_span(), ct.as_span()), "decapsulation failed")
+        require(equal(ss.as_span(), got.as_span()), "valid shared secret mismatch")
+        # A corrupted ciphertext of the right size must produce the rejection secret.
+        for position in [0, ct.len()//2, ct.len()-1]:
+            ct[position] ^= 0x80
+            rkprf_into(want, seed.as_span()[32:], ct.as_span())
+            require(mlkem_decaps_into_k[k](got, dk.as_span(), ct.as_span()), "implicit rejection returned failure")
+            require(equal(got.as_span(), want.as_span()), "incorrect rejection secret")
+            ct[position] ^= 0x80
+        require(not mlkem_decaps_into_k[k](got, dk.as_span(), ct.as_span()[:ct.len()-1]), "short ciphertext accepted")
+        require(not mlkem_decaps_into_k[k](got, dk.as_span()[:dk.len()-1], ct.as_span()), "short private key accepted")
+        require(not mlkem_encaps_seed_into_k[k](ct, ss, ek.as_span(), msg.as_span()[:31]), "short message accepted")
+        require(not mlkem_encaps_seed_into_k[k](ct, ss, ek.as_span()[:ek.len()-1], msg.as_span()), "short public key accepted")
+        # Noncanonical 12-bit public coefficient (4095).
+        ek[0] = 255
+        ek[1] |= 15
+        require(not mlkem_encaps_seed_into_k[k](ct, ss, ek.as_span(), msg.as_span()), "noncanonical public key accepted")
+    finally:
+        zero_stack_u8(seed)
+        zero_stack_u8(msg)
+        zero_stack_u8(dk)
+        zero_stack_u8(ss)
+        zero_stack_u8(got)
+        zero_stack_u8(want)
+
+
 def main() raises:
+    test_matrix[K_512, False]()
+    test_matrix[K_512, True]()
+    test_matrix[K_768, False]()
+    test_matrix[K_768, True]()
+    test_matrix[K_1024, False]()
+    test_matrix[K_1024, True]()
+    test_decapsulation[K_512]()
+    test_decapsulation[K_768]()
+    test_decapsulation[K_1024]()
     print("ML-KEM test suite")
     var py = Python.import_module("json")
 

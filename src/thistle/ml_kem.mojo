@@ -3,10 +3,11 @@
 from std.collections import List
 from std.algorithm.functional import vectorize
 from std.builtin.globals import global_constant
-from std.sys import inlined_assembly, simd_width_of
+from std.sys import inlined_assembly, simd_width_of, CompilationTarget
 from std.os import abort
 from std.memory import unsafe_memcpy
 from .sha3 import (
+    keccak_f1600_x4,
     SHA3Context,
     sha3_256_into,
     sha3_512_into,
@@ -155,7 +156,7 @@ def _wipe_poly(mut p: Poly):
 
 @always_inline
 def _wipe_polyvec(mut v: Polyvec, k: Int):
-    # Scratch callers pass the active k; long-lived secret-key storage passes K_MAX.
+    # Wipe only the active rows of a temporary buffer, but all K_MAX rows of a stored key.
     for i in range(k):
         _wipe_poly(v.vec[i])
 
@@ -637,7 +638,7 @@ def poly_frommsg(mut r: Poly, msg: Span[UInt8, ...]) raises:
         raise Error("ML-KEM poly_frommsg invalid message length")
     for i in range(N // 8):
         for j in range(8):
-            # Message bits are secret during decapsulation; select coefficients without branching.
+            # Avoid branching on secret message bits during decapsulation.
             var mask = Int16(0) - Int16((msg[i] >> UInt8(j)) & 1)
             r.coeffs[8 * i + j] = mask & Int16((Q + 1) // 2)
 
@@ -966,8 +967,7 @@ def sample_ntt_into(mut out: Poly, seed: Span[UInt8, ...], x: UInt8, y: UInt8) r
     if len(seed) != SYMBYTES:
         raise Error("ML-KEM xof seed must be 32 bytes")
 
-    # The 34-byte matrix XOF input fits in one SHAKE128 rate block and is placed
-    # directly in the pending block before finalization.
+    # The seed and both indices fit in the first SHAKE128 block.
     var ctx = SHA3Context(1344)
     for i in range(SYMBYTES):
         ctx.buffer[i] = seed[i]
@@ -1016,6 +1016,22 @@ def gen_matrix(mut a: Array[Polyvec, K_MAX], seed: Span[UInt8, ...], transposed:
 ) raises:
     if not _valid_k(k):
         raise Error("ML-KEM gen_matrix invalid k")
+    comptime if CompilationTarget.is_x86() and CompilationTarget._has_feature["avx2"]():
+        if transposed:
+            if k == K_512:
+                gen_matrix_k_static[K_512, True](a, seed)
+            elif k == K_768:
+                gen_matrix_k_static[K_768, True](a, seed)
+            else:
+                gen_matrix_k_static[K_1024, True](a, seed)
+        else:
+            if k == K_512:
+                gen_matrix_k_static[K_512, False](a, seed)
+            elif k == K_768:
+                gen_matrix_k_static[K_768, False](a, seed)
+            else:
+                gen_matrix_k_static[K_1024, False](a, seed)
+        return
     for i in range(k):
         for j in range(k):
             if transposed:
@@ -1026,12 +1042,58 @@ def gen_matrix(mut a: Array[Polyvec, K_MAX], seed: Span[UInt8, ...], transposed:
 
 def gen_matrix_k_static[k: Int, transposed: Bool](mut a: Array[Polyvec, K_MAX], seed: Span[UInt8, ...]) raises:
     comptime assert k == K_512 or k == K_768 or k == K_1024, "invalid ML-KEM k"
-    comptime for i in range(k):
-        comptime for j in range(k):
+    comptime if CompilationTarget.is_x86() and CompilationTarget._has_feature["avx2"]():
+        if len(seed) != SYMBYTES:
+            raise Error("ML-KEM xof seed must be 32 bytes")
+        for first in range(0, k*k - k*k%4, 4):
+            _sample_matrix_x4[k, transposed](a, seed, first)
+        comptime for index in range(k*k - k*k%4, k*k):
+            comptime i = index // k
+            comptime j = index % k
             comptime if transposed:
                 sample_ntt_into(a[i].vec[j], seed, UInt8(i), UInt8(j))
             else:
                 sample_ntt_into(a[i].vec[j], seed, UInt8(j), UInt8(i))
+    else:
+        comptime for i in range(k):
+            comptime for j in range(k):
+                comptime if transposed:
+                    sample_ntt_into(a[i].vec[j], seed, UInt8(i), UInt8(j))
+                else:
+                    sample_ntt_into(a[i].vec[j], seed, UInt8(j), UInt8(i))
+
+
+def _sample_matrix_x4[k: Int, transposed: Bool](
+    mut a: Array[Polyvec, K_MAX], seed: Span[UInt8, ...], first: Int
+):
+    # Each public matrix entry draws samples from its own SHAKE128 stream.
+    comptime Word4 = SIMD[DType.uint64, 4]
+    var state = Array[Word4, 25](fill=Word4(0))
+    comptime for word in range(4):
+        var v = UInt64(0)
+        comptime for byte in range(8):
+            v |= UInt64(seed[word*8+byte]) << UInt64(8*byte)
+        state[word] = Word4(v)
+    comptime for lane in range(4):
+        var row = (first+lane)//k
+        var col = (first+lane)%k
+        comptime if transposed:
+            state[4][lane] = UInt64(row) | (UInt64(col) << 8) | (UInt64(0x1f) << 16)
+        else:
+            state[4][lane] = UInt64(col) | (UInt64(row) << 8) | (UInt64(0x1f) << 16)
+    state[20] = Word4(0x8000000000000000)
+    var counts = Array[Int, 4](fill=0)
+    var block = StackBuffer[UInt8, 168](fill=0)
+    while counts[0] < N or counts[1] < N or counts[2] < N or counts[3] < N:
+        keccak_f1600_x4(state)
+        comptime for lane in range(4):
+            if counts[lane] < N:
+                # Copy one 168-byte block from this lane in little-endian order.
+                comptime for word in range(21):
+                    block.ptr().unsafe_bitcast[UInt64]().unsafe_store[alignment=1](word, state[word][lane])
+                var row = (first+lane)//k
+                var col = (first+lane)%k
+                counts[lane] += rej_uniform(a[row].vec[col], counts[lane], block.as_span())
 
 
 struct KPKEEncryptionKey(Copyable):
@@ -1384,7 +1446,7 @@ def k_pke_decrypt_msg(mut plaintext: StackBuffer[UInt8, SYMBYTES], ref dk: KPKED
         poly_tomsg_stack(plaintext, mp)
         return True
     finally:
-        # b and v are public ciphertext-derived values; mp contains the secret.
+        # The ciphertext reveals b and v. Only mp needs wiping.
         _wipe_poly(mp)
 
 
@@ -1409,7 +1471,7 @@ def k_pke_decrypt_msg_k[k: Int](mut plaintext: StackBuffer[UInt8, SYMBYTES], ref
         poly_tomsg_stack(plaintext, mp)
         return True
     finally:
-        # b and v are public ciphertext-derived values; mp contains the secret.
+        # The ciphertext reveals b and v. Only mp needs wiping.
         _wipe_poly(mp)
 
 
@@ -1556,8 +1618,7 @@ def _ct_is_zero_u8(x: UInt8) -> UInt8:
 
 @always_inline
 def _ct_select_u8(a: UInt8, b: UInt8, choice: UInt8) -> UInt8:
-    # An opaque selection mask keeps ciphertext validity out of control flow.
-    # Both candidate secrets are loaded before the constant-time byte selection.
+    # Read both secrets and use a mask to select one without branching on validity.
     var mask = UInt8(inlined_assembly[
         "", UInt32, constraints="=r,0", has_side_effect=True
     ](UInt32(0) - UInt32(choice & 1)))
@@ -1940,9 +2001,7 @@ def mlkem_decaps_into_k[k: Int](mut shared_out: StackBuffer[UInt8, SYMBYTES], dk
 
 def mlkem_decaps(dk_bytes: Span[UInt8, ...], ciphertext: Span[UInt8, ...], parameter_set: String
 ) raises -> Tuple[List[UInt8], Bool]:
-    """Decapsulate to a 32-byte secret with implicit rejection (FIPS 203, Algorithm 18). A
-    re-encryption mismatch selects the rejection secret.
-    """
+    """Return the 32-byte rejection secret if re-encryption gives a different ciphertext."""
     var shared_buf = StackBuffer[UInt8, SYMBYTES]()
     if not mlkem_decaps_into(shared_buf, dk_bytes, ciphertext, parameter_set):
         zero_stack_u8(shared_buf)

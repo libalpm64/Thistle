@@ -318,8 +318,150 @@ def _keccak_f1600_scalar(state: Pointer[mut=True, UInt64, _, address_space=_]):
     state[unsafe_offset=24] = a24
 
 
+comptime _U64x4 = SIMD[DType.uint64, 4]
+
+
+@always_inline
+def _rotl[n: Int](x: _U64x4) -> _U64x4:
+    return (x << _U64x4(n)) | (x >> _U64x4(64 - n))
+
+
+@no_inline
+def keccak_f1600_x4(mut state: Array[SIMD[DType.uint64, 4], 25]):
+    """Run four Keccak permutations in parallel. Each lane holds one state.
+
+    For state j, word (x, y) lives at state[x + 5*y][j].
+    """
+    var a0 = state[0]
+    var a1 = state[1]
+    var a2 = state[2]
+    var a3 = state[3]
+    var a4 = state[4]
+    var a5 = state[5]
+    var a6 = state[6]
+    var a7 = state[7]
+    var a8 = state[8]
+    var a9 = state[9]
+    var a10 = state[10]
+    var a11 = state[11]
+    var a12 = state[12]
+    var a13 = state[13]
+    var a14 = state[14]
+    var a15 = state[15]
+    var a16 = state[16]
+    var a17 = state[17]
+    var a18 = state[18]
+    var a19 = state[19]
+    var a20 = state[20]
+    var a21 = state[21]
+    var a22 = state[22]
+    var a23 = state[23]
+    var a24 = state[24]
+
+    for round in range(24):
+        # Theta mixes each column with the parity of its neighbors.
+        var c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20
+        var c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21
+        var c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22
+        var c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23
+        var c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24
+        var d0 = c4 ^ _rotl[1](c1)
+        var d1 = c0 ^ _rotl[1](c2)
+        var d2 = c1 ^ _rotl[1](c3)
+        var d3 = c2 ^ _rotl[1](c4)
+        var d4 = c3 ^ _rotl[1](c0)
+
+        # Apply Rho, Pi and Chi one row at a time.
+        var b0 = a0 ^ d0
+        var b1 = _rotl[44](a6 ^ d1)
+        var b2 = _rotl[43](a12 ^ d2)
+        var b3 = _rotl[21](a18 ^ d3)
+        var b4 = _rotl[14](a24 ^ d4)
+        var n0 = b0 ^ (~b1 & b2) ^ _U64x4(KECCAK_RC[round])
+        var n1 = b1 ^ (~b2 & b3)
+        var n2 = b2 ^ (~b3 & b4)
+        var n3 = b3 ^ (~b4 & b0)
+        var n4 = b4 ^ (~b0 & b1)
+
+        b0 = _rotl[28](a3 ^ d3)
+        b1 = _rotl[20](a9 ^ d4)
+        b2 = _rotl[3](a10 ^ d0)
+        b3 = _rotl[45](a16 ^ d1)
+        b4 = _rotl[61](a22 ^ d2)
+        var n5 = b0 ^ (~b1 & b2)
+        var n6 = b1 ^ (~b2 & b3)
+        var n7 = b2 ^ (~b3 & b4)
+        var n8 = b3 ^ (~b4 & b0)
+        var n9 = b4 ^ (~b0 & b1)
+
+        b0 = _rotl[1](a1 ^ d1)
+        b1 = _rotl[6](a7 ^ d2)
+        b2 = _rotl[25](a13 ^ d3)
+        b3 = _rotl[8](a19 ^ d4)
+        b4 = _rotl[18](a20 ^ d0)
+        var n10 = b0 ^ (~b1 & b2)
+        var n11 = b1 ^ (~b2 & b3)
+        var n12 = b2 ^ (~b3 & b4)
+        var n13 = b3 ^ (~b4 & b0)
+        var n14 = b4 ^ (~b0 & b1)
+
+        b0 = _rotl[27](a4 ^ d4)
+        b1 = _rotl[36](a5 ^ d0)
+        b2 = _rotl[10](a11 ^ d1)
+        b3 = _rotl[15](a17 ^ d2)
+        b4 = _rotl[56](a23 ^ d3)
+        var n15 = b0 ^ (~b1 & b2)
+        var n16 = b1 ^ (~b2 & b3)
+        var n17 = b2 ^ (~b3 & b4)
+        var n18 = b3 ^ (~b4 & b0)
+        var n19 = b4 ^ (~b0 & b1)
+
+        b0 = _rotl[62](a2 ^ d2)
+        b1 = _rotl[55](a8 ^ d3)
+        b2 = _rotl[39](a14 ^ d4)
+        b3 = _rotl[41](a15 ^ d0)
+        b4 = _rotl[2](a21 ^ d1)
+        var n20 = b0 ^ (~b1 & b2)
+        var n21 = b1 ^ (~b2 & b3)
+        var n22 = b2 ^ (~b3 & b4)
+        var n23 = b3 ^ (~b4 & b0)
+        var n24 = b4 ^ (~b0 & b1)
+
+        a0 = n0; a1 = n1; a2 = n2; a3 = n3; a4 = n4
+        a5 = n5; a6 = n6; a7 = n7; a8 = n8; a9 = n9
+        a10 = n10; a11 = n11; a12 = n12; a13 = n13; a14 = n14
+        a15 = n15; a16 = n16; a17 = n17; a18 = n18; a19 = n19
+        a20 = n20; a21 = n21; a22 = n22; a23 = n23; a24 = n24
+
+    state[0] = a0
+    state[1] = a1
+    state[2] = a2
+    state[3] = a3
+    state[4] = a4
+    state[5] = a5
+    state[6] = a6
+    state[7] = a7
+    state[8] = a8
+    state[9] = a9
+    state[10] = a10
+    state[11] = a11
+    state[12] = a12
+    state[13] = a13
+    state[14] = a14
+    state[15] = a15
+    state[16] = a16
+    state[17] = a17
+    state[18] = a18
+    state[19] = a19
+    state[20] = a20
+    state[21] = a21
+    state[22] = a22
+    state[23] = a23
+    state[24] = a24
+
+
 struct SHA3Context:
-    """Keccak sponge state; the constructor accepts rate bits and stores the rate in bytes."""
+    """Pass the rate in bits. The context stores it in bytes."""
     var state: StackBuffer[UInt64, 25]
     var rate_bytes: Int
     var buffer: StackBuffer[UInt8, 168]
@@ -390,20 +532,27 @@ def sha3_absorb_block(state: Pointer[mut=True, UInt64, _, address_space=_], bloc
 def sha3_update(mut ctx: SHA3Context, data: Span[UInt8, ...]):
     if ctx.finalized:
         abort("SHA-3 context cannot be updated after finalization")
-    var i = 0
     var total_len = len(data)
+    if total_len == 0:
+        return
+    var i = 0
 
     if ctx.buffer_len > 0:
         var available = ctx.rate_bytes - ctx.buffer_len
-        if total_len >= available:
-            for j in range(available):
-                ctx.buffer[ctx.buffer_len + j] = data[j]
+        var take = min(total_len, available)
+        if take == 1:
+            ctx.buffer[ctx.buffer_len] = data[0]
+        else:
+            unsafe_memcpy(
+                dest=ctx.buffer.ptr().unsafe_offset(ctx.buffer_len),
+                src=data.unsafe_ptr().unsafe_address_space_cast[AddressSpace.GENERIC](),
+                count=take
+            )
+        if take == available:
             sha3_absorb_block(ctx.state.ptr(), ctx.buffer.ptr(), ctx.rate_bytes)
             ctx.buffer_len = 0
             i += available
         else:
-            for j in range(total_len):
-                ctx.buffer[ctx.buffer_len + j] = data[j]
             ctx.buffer_len += total_len
             return
 
@@ -413,8 +562,14 @@ def sha3_update(mut ctx: SHA3Context, data: Span[UInt8, ...]):
 
     if i < total_len:
         var remaining = total_len - i
-        for j in range(remaining):
-            ctx.buffer[j] = data[i + j]
+        if remaining == 1:
+            ctx.buffer[0] = data[i]
+        else:
+            unsafe_memcpy(
+                dest=ctx.buffer.ptr(),
+                src=data.unsafe_ptr().unsafe_offset(i).unsafe_address_space_cast[AddressSpace.GENERIC](),
+                count=remaining
+            )
         ctx.buffer_len = remaining
 
 
@@ -497,9 +652,7 @@ def sha3_final_into(mut ctx: SHA3Context, mut output: StackBuffer[UInt8, ...], o
 
 @always_inline
 def sha3_hash(rate_bits: Int, data: Span[UInt8, ...], output_len: Int) -> List[UInt8]:
-    """Hash with rate r in bits, SHA-3 domain suffix 0x06, and the requested output length (FIPS
-    202, sec. 6.1 and Appendix B.2).
-    """
+    """Hash the message with the SHA-3 suffix 0x06. Specify the rate in bits."""
     var ctx = SHA3Context(rate_bits)
     sha3_update(ctx, data)
     return sha3_final(ctx, output_len)
@@ -673,9 +826,7 @@ def shake_final_into(mut ctx: SHA3Context, mut output: StackBuffer[UInt8, ...], 
 
 @always_inline
 def shake_hash(rate_bits: Int, data: Span[UInt8, ...], output_len: Int) -> List[UInt8]:
-    """Squeeze the requested output length with rate r in bits and SHAKE domain suffix 0x1F (FIPS
-    202, sec. 6.2 and Appendix B.2).
-    """
+    """Use the SHAKE suffix 0x1F. Specify the rate in bits and the output length in bytes."""
     var ctx = SHA3Context(rate_bits)
     sha3_update(ctx, data)
     return shake_final(ctx, output_len)

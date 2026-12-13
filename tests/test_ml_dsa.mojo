@@ -1,4 +1,5 @@
 from std.collections import List
+from std.testing import assert_raises
 from std.python import Python, PythonObject
 from thistle.ml_dsa import (
     MLDSAParams,
@@ -22,7 +23,8 @@ from thistle.ml_dsa import (
     private_key_size,
     public_key_size,
     signature_size,
-    new_public_key
+    new_public_key,
+    _sample_ntt, _compute_matrix_a,
 )
 
 
@@ -413,7 +415,61 @@ def run_external_api_smoke_tests() raises -> Tuple[Int, Int]:
     return passed, failed
 
 
+def test_matrix() raises:
+    var rng = UInt64(0x123456789abcdef0)
+    for p in [params44(), params65(), params87()]:
+        for size in [0, 31, 33]:
+            var bad_rho = List[UInt8](length=size, fill=0)
+            with assert_raises():
+                _ = _compute_matrix_a(Span[UInt8, ...](bad_rho), p)
+        for trial in range(24):
+            var rho = List[UInt8](length=32, fill=0)
+            for j in range(32):
+                rng ^= rng << 13
+                rng ^= rng >> 7
+                rng ^= rng << 17
+                rho[j] = UInt8(rng) if trial != 0 else 0
+            var matrix = _compute_matrix_a(Span[UInt8, ...](rho), p)
+            if len(matrix) != p.k*p.l:
+                raise Error("ML-DSA matrix shape mismatch")
+            for i in range(len(matrix)):
+                var expected = _sample_ntt(Span[UInt8, ...](rho), UInt8(i%p.l), UInt8(i//p.l))
+                if len(matrix[i]) != 256:
+                    raise Error("ML-DSA polynomial shape mismatch")
+                for j in range(256):
+                    if matrix[i][j] != expected[j]:
+                        raise Error("ML-DSA ExpandA differs from scalar")
+
+
+def test_secret_rejection() raises:
+    var py = Python.import_module("json")
+    var root = load_json("tests/NIST/ML-DSA-sigGen-FIPS204/prompt.json", py)
+    var seen = 0
+    for g in root["testGroups"]:
+        var p = get_params_from_name(String(g["parameterSet"]))
+        var bit = 1 if p.k == 4 else (2 if p.k == 6 else 4)
+        if (seen & bit) != 0:
+            continue
+        var t = g["tests"][0]
+        var sk = hex_to_bytes(String(t["sk"]))
+        if len(sk) != private_key_size(p):
+            continue
+        _ = mldsa_private_key_from_semiexpanded(Span[UInt8, ...](sk), p)
+        for i in [0, 64, 128, len(sk)-1]:
+            var bad = sk.copy()
+            bad[i] ^= UInt8(1 if i != 128 else 255)
+            with assert_raises():
+                _ = mldsa_private_key_from_semiexpanded(Span[UInt8, ...](bad), p)
+        with assert_raises():
+            _ = mldsa_private_key_from_semiexpanded(Span[UInt8, ...](sk)[:len(sk) - 1], p)
+        seen |= bit
+    if seen != 7:
+        raise Error("missing ML-DSA secret rejection fixture")
+
+
 def main() raises:
+    test_matrix()
+    test_secret_rejection()
     print("ML-DSA test suite")
     var py = Python.import_module("json")
     var passed = 0

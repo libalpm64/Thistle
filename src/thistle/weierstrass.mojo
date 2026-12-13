@@ -7,7 +7,7 @@ from std.utils import StaticTuple
 from std.memory import Pointer
 from std.os import abort
 from .utils import ct_mask_u64, u64_nonzero_choice, u64_zero_choice, volatile_wipe
-from .pbkdf2 import RFC6979HMAC, HMACSHA256State, HMACSHA384State
+from .pbkdf2 import HMACSHA384State
 
 
 comptime _MASK64 = UInt128(0xFFFFFFFFFFFFFFFF)
@@ -24,15 +24,6 @@ struct Limbs[N: Int](ImplicitlyCopyable):
 
     def __init__(out self, limbs: StaticTuple[UInt64, Self.N]):
         self.limbs = limbs
-
-    def __init__(out self, l0: UInt64, l1: UInt64, l2: UInt64, l3: UInt64) where Self.N == 4:
-        self.limbs = StaticTuple[UInt64, Self.N]()
-        comptime for i in range(Self.N):
-            self.limbs[i] = 0
-        self.limbs[0] = l0
-        self.limbs[1] = l1
-        self.limbs[2] = l2
-        self.limbs[3] = l3
 
     def __init__(out self, l0: UInt64, l1: UInt64, l2: UInt64, l3: UInt64, l4: UInt64, l5: UInt64
     ) where Self.N == 6:
@@ -66,7 +57,6 @@ struct Limbs[N: Int](ImplicitlyCopyable):
         return (self.limbs[i // 64] >> UInt64(i % 64)) & 1
 
 
-comptime U256 = Limbs[4]
 comptime U384 = Limbs[6]
 
 
@@ -884,9 +874,11 @@ def scalar_mult_base_jacobian[N: Int, N0: UInt64](
     return acc
 
 
-def _rfc6979_impl[N: Int, H: RFC6979HMAC & Deinitable](
+def rfc6979[N: Int](
     private_key: Span[UInt8, ...], digest: Span[UInt8, ...], skip: Int, n: Limbs[N]
 ) -> Limbs[N]:
+    """Derive a P-384 nonce with HMAC-SHA384, skipping accepted candidates on retry."""
+    comptime assert N == 6, "rfc6979 supports P-384 only"
     if len(private_key) != N * 8 or len(digest) != N * 8:
         abort("RFC 6979 inputs must match the curve scalar size")
     if skip < 0:
@@ -906,7 +898,7 @@ def _rfc6979_impl[N: Int, H: RFC6979HMAC & Deinitable](
         seed[N * 8 + 1 + i] = private_key[i]
         seed[N * 8 + 1 + N * 8 + i] = h1_bytes[i]
     seed[N * 8] = 0
-    var hmac = H(Span[UInt8, ...](k))
+    var hmac = HMACSHA384State(Span[UInt8, ...](k))
     hmac.hmac_into(
         Span[UInt8, ...](unsafe_ptr=seed.unsafe_ptr(), length=seed_len),
         next_k.unsafe_ptr()
@@ -914,7 +906,7 @@ def _rfc6979_impl[N: Int, H: RFC6979HMAC & Deinitable](
     for i in range(N * 8):
         k[i] = next_k[i]
         next_k.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
-    var hmac1 = H(Span[UInt8, ...](k))
+    var hmac1 = HMACSHA384State(Span[UInt8, ...](k))
     hmac1.hmac_into(Span[UInt8, ...](v), next_v.unsafe_ptr())
     for i in range(N * 8):
         v[i] = next_v[i]
@@ -932,7 +924,7 @@ def _rfc6979_impl[N: Int, H: RFC6979HMAC & Deinitable](
     for i in range(N * 8):
         k[i] = next_k[i]
         next_k.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
-    var hmac2 = H(Span[UInt8, ...](k))
+    var hmac2 = HMACSHA384State(Span[UInt8, ...](k))
     hmac2.hmac_into(Span[UInt8, ...](v), next_v.unsafe_ptr())
     for i in range(N * 8):
         v[i] = next_v[i]
@@ -968,21 +960,11 @@ def _rfc6979_impl[N: Int, H: RFC6979HMAC & Deinitable](
         for i in range(N * 8):
             k[i] = next_k[i]
             next_k.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
-        hmac2 = H(Span[UInt8, ...](k))
+        hmac2 = HMACSHA384State(Span[UInt8, ...](k))
         hmac2.hmac_into(Span[UInt8, ...](v), next_v.unsafe_ptr())
         for i in range(N * 8):
             v[i] = next_v[i]
             next_v.unsafe_ptr().unsafe_store[volatile=True](i, UInt8(0))
-
-
-def rfc6979[N: Int](private_key: Span[UInt8, ...], digest: Span[UInt8, ...], skip: Int, n: Limbs[N]) -> Limbs[N]:
-    """Derive a nonce with HMAC-DRBG (RFC 6979, sec. 3.2). skip counts accepted candidates so
-    signing retries follow the prescribed rekeying sequence.
-    """
-    comptime if N == 4:
-        return _rfc6979_impl[N, HMACSHA256State](private_key, digest, skip, n)
-    else:
-        return _rfc6979_impl[N, HMACSHA384State](private_key, digest, skip, n)
 
 
 @no_inline

@@ -7,7 +7,13 @@ from thistle.sha2 import (
     string_to_bytes,
     sha224_hash_bits,
     sha256_hash_bits,
-    sha384_hash_bits
+    sha384_hash_bits,
+    sha512_hash_bits,
+    SHA256Context,
+    SHA224_IV,
+    SHA256_IV,
+    sha256_update,
+    sha256_final_partial,
 )
 from thistle.argon2 import Argon2id, variable_length_hash, variable_length_hash_into
 from thistle.blake2b import Blake2b
@@ -807,89 +813,43 @@ def test_pbkdf2(data: PythonObject, py: PythonObject) raises -> TestResult:
     return r^
 
 
-def _test_sha224(data: PythonObject, py: PythonObject) raises -> TestResult:
-    var passed, failed = 0, 0
+def test_sha(data: PythonObject) raises -> TestResult:
+    var passed = 0
     var failures = List[String]()
-    for i in range(Int(py=data.__len__())):
-        var v = data[i]
-        var bit_len = Int(py=v["len"])
-        var msg = hex_to_bytes(String(v["msg"])) if bit_len > 0 else List[UInt8]()
-        var got = bytes_to_hex(sha224_hash_bits(Span[UInt8, ...](msg), bit_len))
-        var expected = String(v["md"])
-        if got == expected:
+    for algorithm in ["sha224", "sha256", "sha384", "sha512"]:
+        for v in data[algorithm]:
+            var msg = hex_to_bytes(String(v["msg"]))
+            var n = Int(py=v["len"])
+            var digest: List[UInt8]
+            if algorithm == "sha224":
+                digest = sha224_hash_bits(Span[UInt8, ...](msg), n)
+            elif algorithm == "sha256":
+                digest = sha256_hash_bits(Span[UInt8, ...](msg), n)
+            elif algorithm == "sha384":
+                digest = sha384_hash_bits(Span[UInt8, ...](msg), n)
+            else:
+                digest = sha512_hash_bits(Span[UInt8, ...](msg), n)
+            var expected = String(v["md"])
+            if bytes_to_hex(digest) != expected:
+                failures.append(algorithm + " failed at " + String(n) + " bits")
+                continue
+            if algorithm == "sha224" or algorithm == "sha256":
+                var ctx = SHA256Context(SHA224_IV if algorithm == "sha224" else SHA256_IV)
+                var full = n // 8
+                var pos = 0
+                while pos < full:
+                    var end = min(pos+17, full)
+                    sha256_update(ctx, Span[UInt8, ...](msg)[pos:end])
+                    pos = end
+                var tail: UInt8 = 0
+                if n % 8 != 0:
+                    tail = msg[full]
+                var partial = sha256_final_partial(ctx, tail, n % 8, 28 if algorithm == "sha224" else 32)
+                if bytes_to_hex(partial) != expected:
+                    failures.append(algorithm + " failed after splitting " + String(n) + " bits")
+                    continue
             passed += 1
-        else:
-            failed += 1
-            failures.append(
-                "SHA224 len="
-                + String(bit_len)
-                + ": expected "
-                + expected
-                + ", got "
-                + got
-            )
-    return TestResult(passed, failed, failures^)
-
-
-def _test_sha256(data: PythonObject, py: PythonObject) raises -> TestResult:
-    var passed, failed = 0, 0
-    var failures = List[String]()
-    for i in range(Int(py=data.__len__())):
-        var v = data[i]
-        var bit_len = Int(py=v["len"])
-        var msg = hex_to_bytes(String(v["msg"])) if bit_len > 0 else List[UInt8]()
-        var got = bytes_to_hex(sha256_hash_bits(Span[UInt8, ...](msg), bit_len))
-        var expected = String(v["md"])
-        if got == expected:
-            passed += 1
-        else:
-            failed += 1
-            failures.append(
-                "SHA256 len="
-                + String(bit_len)
-                + ": expected "
-                + expected
-                + ", got "
-                + got
-            )
-    return TestResult(passed, failed, failures^)
-
-
-def _test_sha384(data: PythonObject, py: PythonObject) raises -> TestResult:
-    var passed, failed = 0, 0
-    var failures = List[String]()
-    for i in range(Int(py=data.__len__())):
-        var v = data[i]
-        var bit_len = Int(py=v["len"])
-        var msg = hex_to_bytes(String(v["msg"])) if bit_len > 0 else List[UInt8]()
-        var got = bytes_to_hex(sha384_hash_bits(Span[UInt8, ...](msg), bit_len))
-        var expected = String(v["md"])
-        if got == expected:
-            passed += 1
-        else:
-            failed += 1
-            failures.append(
-                "SHA384 len="
-                + String(bit_len)
-                + ": expected "
-                + expected
-                + ", got "
-                + got
-            )
-    return TestResult(passed, failed, failures^)
-
-
-def test_sha(data: PythonObject, py: PythonObject) raises -> TestResult:
-    var r = _test_sha224(data["sha224"], py)
-    var r256 = _test_sha256(data["sha256"], py)
-    var r384 = _test_sha384(data["sha384"], py)
-    r.passed += r256.passed + r384.passed
-    r.failed += r256.failed + r384.failed
-    for i in range(len(r256.failures)):
-        r.failures.append(r256.failures[i])
-    for i in range(len(r384.failures)):
-        r.failures.append(r384.failures[i])
-    return r^
+    return TestResult(passed, len(failures), failures^)
 
 
 def test_aes_cpu(data: PythonObject, py: PythonObject) raises -> TestResult:
@@ -1372,7 +1332,7 @@ def main() raises:
         print("Loading SHA vectors...")
         print_result(
             "SHA",
-            test_sha(load_json("tests/vectors/sha.json", py), py),
+            test_sha(load_json("tests/vectors/sha.json", py)),
             tp,
             tf,
             af

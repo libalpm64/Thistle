@@ -1,15 +1,16 @@
-"""ML-DSA key generation, signing, and verification (FIPS 204).
+"""ML-DSA key generation, signing and verification (FIPS 204).
 
-Signing uses rejection sampling (FIPS 204, Algorithm 7), so the number of attempts varies.
-Keep secret-derived polynomial checks as full scans, retain private scratch across attempts,
-and use volatile stores when wiping sensitive state.
+Signing time varies with the number of attempts. Each bounds check scans the
+whole polynomial. Volatile stores wipe the temporary buffers on exit.
 """
 
 from std.collections import List
 from std.builtin.globals import global_constant
 from std.memory import unsafe_memset_zero
 from std.os import abort
+from std.sys import CompilationTarget
 from .sha3 import (
+    keccak_f1600_x4,
     SHA3Context,
     sha3_update,
     shake_advance,
@@ -138,9 +139,7 @@ struct MLDSAPublicKey(Copyable):
 
 @fieldwise_init
 struct MLDSAPrivateKey(Copyable):
-    """Expanded private key containing small secret polynomials, seed material, and the public
-    key.
-    """
+    """The expanded private key holds the secret polynomials, seeds and public key."""
     var p: MLDSAParams
     var seed: List[UInt8]
     var pub: MLDSAPublicKey
@@ -762,6 +761,51 @@ def _sample_ntt(rho: Span[UInt8, ...], s: UInt8, r: UInt8) raises -> List[UInt32
     return a^
 
 
+comptime _has_expand_a_x4 = CompilationTarget.is_x86() and CompilationTarget._has_feature["avx2"]()
+
+
+def _sample_ntt_x4(mut out: List[List[UInt32]], rho: Span[UInt8, ...], first: Int, columns: Int):
+    """Expand four public matrix entries. Each SHAKE128 stream stops at 256 accepted values."""
+    comptime V4 = SIMD[DType.uint64, 4]
+    var state = Array[V4, 25](fill=V4(0))
+    comptime for word in range(4):
+        var v = UInt64(0)
+        comptime for j in range(8):
+            v |= UInt64(rho[word*8+j]) << UInt64(8*j)
+        state[word] = V4(v)
+    for lane in range(4):
+        var idx = first + lane
+        state[4][lane] = UInt64(idx % columns) | (UInt64(idx // columns) << 8) | 0x1f0000
+    state[20] = V4(0x8000000000000000)
+    var base = len(out)
+    for _ in range(4):
+        out.append(List[UInt32](unsafe_uninit_length=N))
+    var counts = Array[Int, 4](fill=0)
+    # The last four-byte load reads one extra byte, which the mask discards.
+    var buf = Array[UInt64, 22](fill=0)
+    var bp = buf.unsafe_ptr().unsafe_bitcast[UInt8]()
+    var done = 0
+    while done < 4:
+        keccak_f1600_x4(state)
+        for lane in range(4):
+            var count = counts[lane]
+            if count == N:
+                continue
+            for word in range(21):
+                buf[word] = state[word][lane]
+            var ap = out[base+lane].unsafe_ptr()
+            var off = 0
+            while off < 168 and count < N:
+                var v = bp.unsafe_offset(off).unsafe_bitcast[UInt32]().unsafe_load[alignment=1]() & 0x7fffff
+                off += 3
+                if v < Q:
+                    ap[unsafe_offset=count] = _field_to_montgomery_unchecked(v)
+                    count += 1
+            counts[lane] = count
+            if count == N:
+                done += 1
+
+
 def _coeff_from_half_byte(b: UInt8, p: MLDSAParams) -> Tuple[UInt32, Bool]:
     if p.eta == 2:
         if b > 14:
@@ -1012,10 +1056,17 @@ def _pk_decode(pk: Span[UInt8, ...], p: MLDSAParams) raises -> Tuple[List[UInt8]
 
 
 def _compute_matrix_a(rho: Span[UInt8, ...], p: MLDSAParams) raises -> List[List[UInt32]]:
+    if len(rho) != 32:
+        raise Error("ML-DSA matrix seed must be 32 bytes")
     var a = List[List[UInt32]](capacity=p.k * p.l)
-    for r in range(p.k):
-        for s in range(p.l):
-            a.append(_sample_ntt(rho, UInt8(s), UInt8(r)))
+    var i = 0
+    comptime if _has_expand_a_x4:
+        while i + 4 <= p.k * p.l:
+            _sample_ntt_x4(a, rho, i, p.l)
+            i += 4
+    while i < p.k * p.l:
+        a.append(_sample_ntt(rho, UInt8(i % p.l), UInt8(i // p.l)))
+        i += 1
     return a^
 
 
@@ -1451,9 +1502,7 @@ def mldsa_private_key_from_semiexpanded(sk: Span[UInt8, ...], p: MLDSAParams) ra
 
 
 def mldsa_sign_external_mu(priv: MLDSAPrivateKey, mu: Span[UInt8, ...], random: Span[UInt8, ...]) raises -> List[UInt8]:
-    """Sign with a supplied 64-byte mu and 32-byte randomizer, continuing FIPS 204 Algorithm 7
-    after mu derivation.
-    """
+    """Sign a precomputed 64-byte mu with a 32-byte randomizer (FIPS 204, Algorithm 7)."""
     if not _private_key_shape_valid(priv):
         raise Error("invalid ML-DSA private key structure")
     if len(mu) != 64 or len(random) != 32:
@@ -1474,7 +1523,7 @@ def mldsa_sign_external_mu(priv: MLDSAPrivateKey, mu: Span[UInt8, ...], random: 
     var ch_input = StackBuffer[UInt8, MLDSA_CRHBYTES + MAX_K * 192]()
     var ch_buf = StackBuffer[UInt8, MLDSA_CRHBYTES]()
 
-    # Signing scratch is allocated once, reused across rejection attempts, and wiped on exit.
+    # Reuse these buffers across attempts and wipe them on exit.
     var y = DSAPolyVec[MAX_L]()
     var y_hat = DSAPolyVec[MAX_L]()
     var w = DSAPolyVec[MAX_K]()
@@ -1595,9 +1644,7 @@ def mldsa_sign(priv: MLDSAPrivateKey, msg: Span[UInt8, ...], context: Span[UInt8
 
 
 def mldsa_verify_external_mu(pub: MLDSAPublicKey, mu: Span[UInt8, ...], sig: Span[UInt8, ...]) raises -> Bool:
-    """Verify a signature with a supplied 64-byte mu, continuing FIPS 204 Algorithm 8 after mu
-    derivation.
-    """
+    """Verify a signature using a precomputed 64-byte mu (FIPS 204, Algorithm 8)."""
     if not _public_key_shape_valid(pub) or len(mu) != 64:
         return False
     var p = pub.p.copy()

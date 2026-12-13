@@ -1,9 +1,4 @@
-"""ChaCha20-Poly1305 AEAD (RFC 8439, sec. 2.8) and XChaCha20-Poly1305.
-
-XChaCha20 uses draft-irtf-cfrg-xchacha-03, sec. 2 (Internet-Draft):
-
-https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03
-"""
+"""ChaCha20-Poly1305 (RFC 8439) and XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03)."""
 
 from std.memory import Pointer, bitcast
 from std.collections import Array
@@ -55,26 +50,6 @@ def hchacha20(
     volatile_wipe(Pointer(to=row3).unsafe_bitcast[UInt8](), 16)
 
 
-@always_inline
-def _poly_pad16(
-    mut p: Poly1305, length: Int,
-    zeros: Pointer[mut=True, UInt8, _, address_space=_]
-):
-    var rem = length & 15
-    if rem != 0:
-        p.update(Span[UInt8, ...](unsafe_ptr=zeros, length=16 - rem))
-
-
-@always_inline
-def _poly_lengths(mut p: Poly1305, aad_len: Int, text_len: Int):
-    var lens = Array[UInt8, 16](fill=0)
-    lens.unsafe_ptr().unsafe_bitcast[UInt64]().unsafe_store[alignment=1](0, UInt64(aad_len))
-    (lens.unsafe_ptr().unsafe_offset(8)).unsafe_bitcast[UInt64]().unsafe_store[alignment=1](
-        0, UInt64(text_len)
-    )
-    p.update(Span[UInt8, ...](unsafe_ptr=lens.unsafe_ptr(), length=16))
-
-
 def _aead_tag(
     poly_key: Span[UInt8, ...],
     aad: Span[UInt8, ...],
@@ -82,13 +57,9 @@ def _aead_tag(
     output: Pointer[mut=True, UInt8, _, address_space=_],
 ) raises:
     var p = Poly1305(poly_key)
-    var zeros16 = Array[UInt8, 16](fill=0)
-    var zp = zeros16.unsafe_ptr()
-    p.update(aad)
-    _poly_pad16(p, len(aad), zp)
-    p.update(ciphertext)
-    _poly_pad16(p, len(ciphertext), zp)
-    _poly_lengths(p, len(aad), len(ciphertext))
+    p._update_padded(aad)
+    p._update_padded(ciphertext)
+    p._update_aead_lengths(len(aad), len(ciphertext))
     p.finalize_into(Span[mut=True, UInt8, ...](unsafe_ptr=output, length=16))
 
 
@@ -109,10 +80,7 @@ def _aead_encrypt(
 
     try:
         var p = Poly1305(Span[UInt8, ...](poly_key))
-        var zeros16 = Array[UInt8, 16](fill=0)
-        var zp = zeros16.unsafe_ptr()
-        p.update(aad)
-        _poly_pad16(p, len(aad), zp)
+        p._update_padded(aad)
 
         var cipher = ChaCha20(key_bytes, nonce, counter=1)
         cipher._check_counter_space(len(input))
@@ -121,11 +89,11 @@ def _aead_encrypt(
         while offset < len(input):
             var take = min(_AEAD_CHUNK, len(input) - offset)
             cipher._stream_xor(src.unsafe_offset(offset), output.unsafe_offset(offset), take)
-            p.update(Span[UInt8, ...](unsafe_ptr=output.unsafe_offset(offset), length=take))
+            # Only the last chunk can need padding.
+            p._update_padded(Span[UInt8, ...](unsafe_ptr=output.unsafe_offset(offset), length=take))
             offset += take
 
-        _poly_pad16(p, len(input), zp)
-        _poly_lengths(p, len(aad), len(input))
+        p._update_aead_lengths(len(aad), len(input))
         p.finalize_into(Span[mut=True, UInt8, ...](unsafe_ptr=tag, length=16))
     finally:
         volatile_wipe(poly_key.unsafe_ptr(), 32)
@@ -142,9 +110,7 @@ def chacha20_poly1305_encrypt(
     ciphertext: Span[mut=True, UInt8, ...],
     tag: Span[mut=True, UInt8, ...],
 ) raises:
-    """Encrypt from counter 1; counter 0 derives the one-time Poly1305 key (RFC 8439, secs. 2.6
-    and 2.8).
-    """
+    """Counter 0 derives the Poly1305 key. Encryption starts at counter 1."""
     if len(key) != 32:
         raise Error("ChaCha20-Poly1305 key must be 32 bytes")
     if len(nonce) != 12:
@@ -164,9 +130,7 @@ def chacha20_poly1305_decrypt(
     tag: Span[UInt8, ...],
     plaintext: Span[mut=True, UInt8, ...],
 ) raises -> Bool:
-    """Authenticate before decrypting; a tag mismatch returns False without writing plaintext
-    (RFC 8439, sec. 2.8).
-    """
+    """Check the tag first. If it fails, return False and leave the output untouched."""
     if len(key) != 32:
         raise Error("ChaCha20-Poly1305 key must be 32 bytes")
     if len(nonce) != 12:
@@ -213,9 +177,7 @@ def xchacha20_poly1305_encrypt(
     ciphertext: Span[mut=True, UInt8, ...],
     tag: Span[mut=True, UInt8, ...],
 ) raises:
-    """Encrypt with a 24-byte XChaCha20 nonce and an HChaCha20 subkey
-    (draft-irtf-cfrg-xchacha-03, sec. 2).
-    """
+    """Derive a subkey from the 24-byte nonce and encrypt with ChaCha20-Poly1305."""
     if len(key) != 32:
         raise Error("XChaCha20-Poly1305 key must be 32 bytes")
     if len(nonce) != 24:
@@ -251,9 +213,7 @@ def xchacha20_poly1305_decrypt(
     tag: Span[UInt8, ...],
     plaintext: Span[mut=True, UInt8, ...],
 ) raises -> Bool:
-    """Decrypt XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03, sec. 2); leave output untouched on
-    tag mismatch.
-    """
+    """Return False and leave the output untouched if the tag fails."""
     if len(key) != 32:
         raise Error("XChaCha20-Poly1305 key must be 32 bytes")
     if len(nonce) != 24:

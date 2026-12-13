@@ -3,12 +3,12 @@
 from std.collections import List
 from std.memory import Pointer
 from std.sys import CompilationTarget, inlined_assembly
+from .utils import volatile_wipe
 
 
 @always_inline
 def _getrandom_linux_x86(buf: Pointer[mut=True, UInt8, _, address_space=_], length: Int) -> Int:
-    # Linux x86-64 getrandom: syscall 318, flags = 0.
-    # rax supplies the syscall number and receives the byte count or negative errno.
+    # With flags set to zero, getrandom waits for the kernel RNG to initialize.
     return Int(
         inlined_assembly[
             "syscall",
@@ -21,9 +21,6 @@ def _getrandom_linux_x86(buf: Pointer[mut=True, UInt8, _, address_space=_], leng
 
 @always_inline
 def _getrandom_linux_aarch64(buf: Pointer[mut=True, UInt8, _, address_space=_], length: Int) -> Int:
-    # Linux AArch64 getrandom: syscall 278, flags = 0.
-    # Stage buffer and length in x9/x10 before moving them into syscall argument
-    # registers x0/x1.
     return Int(
         inlined_assembly[
             """
@@ -42,10 +39,7 @@ def _getrandom_linux_aarch64(buf: Pointer[mut=True, UInt8, _, address_space=_], 
 
 @always_inline
 def _getentropy_macos_aarch64(buf: Pointer[mut=True, UInt8, _, address_space=_], length: Int) -> Int:
-    # Darwin AArch64 getentropy: syscall 500.
-    # x16 supplies the syscall number; x0/x1 supply the buffer and length.
-    # Errors set carry and return errno in x0; convert that to -errno.
-    # getentropy returns 0 on success and accepts at most 256 bytes per call.
+    # Darwin sets carry on failure. Return -errno like Linux.
     return Int(
         inlined_assembly[
             """
@@ -64,25 +58,14 @@ def _getentropy_macos_aarch64(buf: Pointer[mut=True, UInt8, _, address_space=_],
     )
 
 
-def _fill_linux_x86(buf: Pointer[mut=True, UInt8, _, address_space=_], length: Int) raises:
+def _fill_linux(buf: Pointer[mut=True, UInt8, _, address_space=_], length: Int) raises:
     var offset = 0
     while offset < length:
-        var result = _getrandom_linux_x86(buf.unsafe_offset(offset), length - offset)
-        if result < 0:
-            if result == -4:  # EINTR
-                continue
-            raise Error("getrandom syscall failed")
-        if result == 0:
-            raise Error("getrandom returned zero bytes")
-        if result > length - offset:
-            raise Error("getrandom returned too many bytes")
-        offset += result
-
-
-def _fill_linux_aarch64(buf: Pointer[mut=True, UInt8, _, address_space=_], length: Int) raises:
-    var offset = 0
-    while offset < length:
-        var result = _getrandom_linux_aarch64(buf.unsafe_offset(offset), length - offset)
+        var result: Int
+        comptime if CompilationTarget.is_x86():
+            result = _getrandom_linux_x86(buf.unsafe_offset(offset), length - offset)
+        else:
+            result = _getrandom_linux_aarch64(buf.unsafe_offset(offset), length - offset)
         if result < 0:
             if result == -4:  # EINTR
                 continue
@@ -109,27 +92,26 @@ def _fill_macos_aarch64(buf: Pointer[mut=True, UInt8, _, address_space=_], lengt
 
 
 def random_fill(buf: Span[mut=True, UInt8, ...]) raises:
-    """Fill a span from OS entropy, retrying interruptions and propagating other failures."""
+    """Fill the buffer from the OS. On failure, wipe it and raise."""
     var length = len(buf)
     if length == 0:
         return
     var ptr = buf.unsafe_ptr()
 
-    comptime if CompilationTarget.is_linux() and CompilationTarget.is_x86():
-        _fill_linux_x86(ptr, length)
-
-    elif CompilationTarget.is_linux() and CompilationTarget.has_neon():
-        _fill_linux_aarch64(ptr, length)
-
-    elif CompilationTarget.is_macos() and CompilationTarget.is_apple_silicon():
-        _fill_macos_aarch64(ptr, length)
-
-    else:
-        CompilationTarget.unsupported_target_error[operation="random_fill"]()
+    try:
+        comptime if CompilationTarget.is_linux() and (CompilationTarget.is_x86() or CompilationTarget.has_neon()):
+            _fill_linux(ptr, length)
+        elif CompilationTarget.is_macos() and CompilationTarget.is_apple_silicon():
+            _fill_macos_aarch64(ptr, length)
+        else:
+            CompilationTarget.unsupported_target_error[operation="random_fill"]()
+    except e:
+        volatile_wipe(ptr, length)
+        raise e^
 
 
 def random_bytes(n: Int) raises -> List[UInt8]:
-    """Return n bytes from OS entropy; n must be nonnegative."""
+    """Return n random bytes from the OS."""
     if n < 0:
         raise Error("random_bytes length must be non-negative")
     var result = List[UInt8](length=n, fill=0)

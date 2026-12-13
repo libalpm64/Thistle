@@ -159,8 +159,8 @@ def _mul_block_acc(
 
 
 struct Poly1305:
-    """One-time authenticator with a 32-byte key (RFC 8439, sec. 2.5). The API becomes terminal
-    after wiping or successful finalization; invalid output sizes remain retryable.
+    """Use a fresh 32-byte key for each message. You can retry with a larger output
+    buffer until you finish the tag or wipe the state.
     """
 
     var r: _RPower
@@ -313,7 +313,7 @@ struct Poly1305:
 
     @no_inline
     def _blocks4_simd(mut self, ptr: Pointer[mut=False, UInt8, _, address_space=_], groups4: Int):
-        """Process groups4 x 64-byte chunks across 4 parallel radix-2^26 SIMD lanes."""
+        """Process four 16-byte blocks at a time, one per SIMD lane."""
         var r4_26 = _limbs44_to_26(self.r4.r0, self.r4.r1, self.r4.r2)
         var r0 = _V4(r4_26[0]); var r1 = _V4(r4_26[1]); var r2 = _V4(r4_26[2])
         var r3 = _V4(r4_26[3]); var r4 = _V4(r4_26[4])
@@ -407,6 +407,36 @@ struct Poly1305:
             self.buf_len += 1
             offset += 1
 
+    def _update_padded(mut self, data: Span[UInt8, ...]):
+        """Start at a block boundary. The tag covers both the data and its zero padding."""
+        if self.finalized or self.buf_len != 0:
+            abort("Poly1305 padded update requires active block-aligned state")
+        var n = len(data)
+        var full = n & ~15
+        if full != 0:
+            self.update(data[:full])
+        var rem = n - full
+        if rem == 0:
+            return
+        var p = data.unsafe_ptr().unsafe_offset(full)
+        var lo = UInt64(0)
+        var hi = UInt64(0)
+        if rem >= 8:
+            lo = _le64(p, 0)
+            for i in range(rem - 8):
+                hi |= UInt64(p[unsafe_offset=8 + i]) << UInt64(i * 8)
+        else:
+            for i in range(rem):
+                lo |= UInt64(p[unsafe_offset=i]) << UInt64(i * 8)
+        self._block(lo, hi, UInt64(1) << 40)
+
+    @always_inline
+    def _update_aead_lengths(mut self, aad_len: Int, text_len: Int):
+        """Finish the tag input with the two little-endian lengths (RFC 8439)."""
+        if self.finalized or self.buf_len != 0:
+            abort("Poly1305 AEAD lengths require active block-aligned state")
+        self._block(UInt64(aad_len), UInt64(text_len), UInt64(1) << 40)
+
     def _finalize_into_unchecked(mut self, output: Pointer[mut=True, UInt8, _, address_space=_]):
         if self.buf_len > 0:
             self.buf[self.buf_len] = 1
@@ -498,9 +528,7 @@ struct Poly1305:
 def poly1305_mac(
     key: Span[UInt8, ...], message: Span[UInt8, ...], output: Span[mut=True, UInt8, ...]
 ) raises:
-    """Return a 16-byte Poly1305 tag; the 32-byte key must be unique to this message (RFC 8439,
-    secs. 2.5 and 4).
-    """
+    """Write a 16-byte tag. Use a fresh 32-byte key for each message (RFC 8439)."""
     if len(output) < 16:
         raise Error("Poly1305 output needs at least 16 writable bytes")
     var p = Poly1305(key)

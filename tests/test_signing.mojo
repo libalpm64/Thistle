@@ -106,12 +106,7 @@ def test_rfc6979_retries() raises:
     _check_rfc6979[6](p384_order(), 1, 2,
         "e8dc1939b5f0751ef595ef0a5e7360b1597a8791fed2b87b7f035de9d4bed89eae4756801f6606fbc631851f1b3f0287")
 
-    # Full-width synthetic orders force rejection of the first candidate.
-    var reject256 = Limbs[4]()
-    reject256.limbs[0] = 1
-    reject256.limbs[3] = UInt64(1) << 63
-    _check_rfc6979[4](reject256, 2, 0,
-        "1811a8267e838b5b8ad161c54f9178ee610b0620915abfc4ff3bc6dee49921a8")
+    # This synthetic order forces rejection of the first candidate.
     var reject384 = Limbs[6]()
     reject384.limbs[0] = 1
     reject384.limbs[5] = UInt64(1) << 63

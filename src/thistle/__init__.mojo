@@ -15,7 +15,59 @@ from .tls_kdf import (
     tls12_prf_sha256, tls12_prf_sha256_into,
     tls12_prf_sha384, tls12_prf_sha384_into,
     tls13_hkdf_expand_label_sha256, tls13_hkdf_expand_label_sha256_into,
-    tls13_derive_secret_sha256, tls13_derive_secret_sha256_into
+    tls13_derive_secret_sha256, tls13_derive_secret_sha256_into,
+    tls13_handshake_secret_sha256, tls13_handshake_traffic_secret_sha256,
+    tls13_master_secret_sha256, tls13_application_traffic_secret_sha256,
+    tls13_traffic_key_sha256, tls13_traffic_iv_sha256,
+    tls13_next_traffic_secret_sha256, tls13_finished_sha256,
+    tls13_verify_finished_sha256
+)
+from .tls13 import (
+    TLS13ClientHandshake, TLS13ServerHandshake, TLS13Connection,
+    TLS13CertificateVerifier, tls13_client_from_pinned_certificate, tls13_server_from_certificate
+)
+from .tls13_record import (
+    TLS13RecordSealer, TLS13RecordOpener, TLS13_ALERT, TLS13_HANDSHAKE,
+    TLS13_APPLICATION_DATA, TLS13_MAX_CONTENT, TLS13_AES128_GCM_RECORD_LIMIT,
+    TLS13_RECORD_LIMIT, TLS13_AES128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256,
+    TLS13RecordDeframer, TLS13HandshakeAssembler,
+    tls13_encode_plaintext_record, tls13_decode_plaintext_record,
+    TLS13_CHANGE_CIPHER_SPEC, TLS13_MAX_CIPHERTEXT,
+    TLS13_MAX_HANDSHAKE_BODY, TLS13_FRAMING_BUFFER_LIMIT
+)
+from .tls13_hello import (
+    TLS13ClientHello, TLS13ServerHello,
+    tls13_encode_client_hello, tls13_parse_client_hello,
+    tls13_encode_server_hello, tls13_parse_server_hello,
+    TLS13_HELLO_AES128_GCM_SHA256, TLS13_HELLO_X25519, TLS13_HELLO_ED25519,
+    TLS13_DEFAULT_GROUP, TLS13_HELLO_X25519MLKEM768, TLS13_HELLO_MLDSA44, TLS13_HELLO_MLDSA65, TLS13_HELLO_MLDSA87,
+    TLS13_HELLO_CHACHA20_POLY1305_SHA256
+)
+from .tls13_auth import (
+    tls13_encode_encrypted_extensions, tls13_check_encrypted_extensions,
+    tls13_encode_certificate, tls13_check_certificate,
+    tls13_encode_certificate_verify, tls13_parse_certificate_verify,
+    tls13_encode_finished, tls13_parse_finished, TLS13_MAX_CERTIFICATE_BYTES,
+    tls13_certificate_verify_input_sha256,
+    TLS13_DEFAULT_SIGNATURE_SCHEME, TLS13_SIG_RSA_PSS_RSAE_SHA256, TLS13_SIG_ED25519, TLS13_SIG_MLDSA44, TLS13_SIG_MLDSA65, TLS13_SIG_MLDSA87,
+    TLS13_SIG_SLHDSA_SHA2_128S, TLS13_SIG_SLHDSA_SHA2_128F,
+    TLS13_SIG_SLHDSA_SHA2_192S, TLS13_SIG_SLHDSA_SHA2_192F,
+    TLS13_SIG_SLHDSA_SHA2_256S, TLS13_SIG_SLHDSA_SHA2_256F,
+    TLS13_SIG_SLHDSA_SHAKE_128S, TLS13_SIG_SLHDSA_SHAKE_128F,
+    TLS13_SIG_SLHDSA_SHAKE_192S, TLS13_SIG_SLHDSA_SHAKE_192F,
+    TLS13_SIG_SLHDSA_SHAKE_256S, TLS13_SIG_SLHDSA_SHAKE_256F,
+    tls13_signature_supported, tls13_signature_size, tls13_signature_public_key_size,
+    tls13_signature_check_private_key, tls13_signature_sign, tls13_signature_verify
+)
+from .x509 import (
+    x509_extract_leaf_spki, x509_extract_spki, X509_MAX_DER_BYTES,
+    X509_RSA, X509_ED25519, X509_ML_DSA_44, X509_ML_DSA_65, X509_ML_DSA_87,
+    X509_SLH_DSA_SHA2_128S, X509_SLH_DSA_SHA2_128F,
+    X509_SLH_DSA_SHA2_192S, X509_SLH_DSA_SHA2_192F,
+    X509_SLH_DSA_SHA2_256S, X509_SLH_DSA_SHA2_256F,
+    X509_SLH_DSA_SHAKE_128S, X509_SLH_DSA_SHAKE_128F,
+    X509_SLH_DSA_SHAKE_192S, X509_SLH_DSA_SHAKE_192F,
+    X509_SLH_DSA_SHAKE_256S, X509_SLH_DSA_SHAKE_256F
 )
 from .argon2 import Argon2id, argon2id_hash_string
 
@@ -87,6 +139,26 @@ from .ml_dsa import (
 )
 
 from .random import random_bytes, random_fill
+
+from .slh_dsa import (
+    SLH_DSA_PUBLIC_KEY_SIZE, SLH_DSA_PRIVATE_KEY_SIZE, SLH_DSA_SIGNATURE_SIZE,
+    SLHDSAParams, SLH_DSA_SHAKE_128S, SLH_DSA_SHAKE_128F,
+    SLH_DSA_SHAKE_192S, SLH_DSA_SHAKE_192F, SLH_DSA_SHAKE_256S, SLH_DSA_SHAKE_256F,
+    SLH_DSA_SHA2_128S, SLH_DSA_SHA2_128F, SLH_DSA_SHA2_192S, SLH_DSA_SHA2_192F,
+    SLH_DSA_SHA2_256S, SLH_DSA_SHA2_256F,
+    slhdsa_params, slhdsa_public_key_size, slhdsa_private_key_size, slhdsa_signature_size,
+    slhdsa_keygen_from_seeds, slhdsa_keygen, slhdsa_sign,
+    slhdsa_sign_deterministic, slhdsa_sign_hedged, slhdsa_verify,
+    SLHDSAPrehash, SLH_DSA_PREHASH_SHA224, SLH_DSA_PREHASH_SHA256,
+    SLH_DSA_PREHASH_SHA384, SLH_DSA_PREHASH_SHA512,
+    SLH_DSA_PREHASH_SHA512_224, SLH_DSA_PREHASH_SHA512_256,
+    SLH_DSA_PREHASH_SHA3_224, SLH_DSA_PREHASH_SHA3_256,
+    SLH_DSA_PREHASH_SHA3_384, SLH_DSA_PREHASH_SHA3_512,
+    SLH_DSA_PREHASH_SHAKE128, SLH_DSA_PREHASH_SHAKE256,
+    slhdsa_prehash, slhdsa_prehash_preserves_strength,
+    slhdsa_sign_prehash, slhdsa_sign_prehash_deterministic,
+    slhdsa_sign_prehash_hedged, slhdsa_verify_prehash
+)
 
 from . import fips
 
